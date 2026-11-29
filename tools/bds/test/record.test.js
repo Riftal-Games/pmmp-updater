@@ -152,21 +152,21 @@ if (sub === 'ls') process.stdout.write(mode.ls.join('\\n'));
 if (sub === 'create' && mode.create) { process.stderr.write('invalid option'); process.exit(1); }
 if (sub === 'inspect') process.stdout.write(JSON.stringify([mode.inspect]));
 if (sub === 'run' && mode.run === 'hang') setInterval(() => {}, 1000);
-else if (sub === 'run') process.exit(mode.run);
+else if (sub === 'run') process.exit(args.includes('/tool/blocks-run.sh') ? mode.pack : mode.run);
 `;
 const NET = `riftal_smoke_bds_net_${process.pid}`;
 const CONTAINER = `riftal_smoke_bds_record_${process.pid}`;
 const ISOLATED = { Internal: true, EnableIPv6: false, Options: { 'com.docker.network.bridge.gateway_mode_ipv4': 'isolated' }, IPAM: { Config: [{ Subnet: '172.23.0.0/16', Gateway: '' }] } };
 const unix = { skip: process.platform === 'win32' && 'the fake docker is an executable script' };
 
-async function fakeRun(mode) {
+async function fakeRun(mode, extra = []) {
 	const dir = fx.tempDir('bds-net');
 	fx.writeTree(dir, { 'links.json': LINKS, docker: FAKE, calls: '' });
 	fs.chmodSync(path.join(dir, 'docker'), 0o755);
-	process.env.FAKE_DOCKER = JSON.stringify({ ls: [], inspect: ISOLATED, run: 0, ...mode });
+	process.env.FAKE_DOCKER = JSON.stringify({ ls: [], inspect: ISOLATED, run: 0, pack: 0, ...mode });
 	process.env.FAKE_DOCKER_LOG = path.join(dir, 'calls');
 	const lines = [];
-	const argv = ['--links-file', path.join(dir, 'links.json'), '--cache', path.join(dir, 'cache'), '--docker', path.join(dir, 'docker')];
+	const argv = ['--links-file', path.join(dir, 'links.json'), '--cache', path.join(dir, 'cache'), '--docker', path.join(dir, 'docker'), ...extra];
 	const status = await record.main(argv, (s) => lines.push(s), { seconds: 1, fetchAll: async () => {} });
 	const calls = fs.readFileSync(process.env.FAKE_DOCKER_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 	return { status, lines, calls, subs: calls.map((c) => (c[0] === 'network' ? `network ${c[1]}` : c[0])) };
@@ -219,4 +219,19 @@ test('stranded networks are reported by name and never removed, and a taken name
 	const taken = await fakeRun({ ls: [NET] });
 	assert.equal(taken.status, 1);
 	assert.deepEqual(taken.subs, ['network ls']);
+});
+
+test('--blocks runs the pack on no network first, removes it by name, and starts no session when it fails', unix, async () => {
+	const pack = `riftal_smoke_bds_blocks_${process.pid}`;
+	const ok = await fakeRun({}, ['--blocks']);
+	assert.equal(ok.status, 0);
+	assert.deepEqual(ok.subs, ['run', 'rm', 'network ls', 'network create', 'network inspect', 'run', 'rm', 'network rm']);
+	assert.deepEqual([ok.calls[0][ok.calls[0].indexOf('--network') + 1], ok.calls[1]], ['none', ['rm', '-f', pack]]);
+	assert.deepEqual(ok.calls[5].slice(-2), ['nethernet', 'blocks']);
+	for (const code of [3, 124]) {
+		const failed = await fakeRun({ pack: code }, ['--blocks']);
+		assert.equal(failed.status, code);
+		assert.deepEqual(failed.subs, ['run', 'rm']);
+		assert.ok(failed.lines.includes(`bds record: blocks-run.sh exited ${code}, so no session`));
+	}
 });

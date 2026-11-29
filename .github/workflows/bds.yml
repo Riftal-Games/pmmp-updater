@@ -27,6 +27,10 @@ on:
         description: The zip's sha256, refused on any other. Empty runs on whatever downloads and logs its hash
         type: string
         default: ""
+      blocks:
+        description: Run blocks-pack, with no client on no network and then beside the tracer, in place of a normal session
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/bds.yml
@@ -60,9 +64,11 @@ jobs:
           BUILD: ${{ inputs.build }}
           CHANNEL: ${{ inputs.channel }}
           SHA256: ${{ inputs.sha256 }}
+          BLOCKS: ${{ inputs.blocks }}
         run: |
           set -- --build "$BUILD" --channel "$CHANNEL" --cache "$RUNNER_TEMP/bds"
           if [ -n "$SHA256" ]; then set -- "$@" --sha256 "$SHA256"; fi
+          if [ "$BLOCKS" = true ]; then set -- "$@" --blocks; fi
           node tools/bds/record.js "$@"
 
       - name: Remove BDS and its output

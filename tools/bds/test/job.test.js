@@ -49,6 +49,7 @@ test('run.sh prints none of bds.log but its line count, its version and its erro
 		"grep -aE 'Version: |ERROR\\]' bds.log >&2 || true",
 		'LD_LIBRARY_PATH=. ./bedrock_server </dev/null >bds.log 2>&1 &',
 		`if ! timeout 180 bash -c 'until grep -q "Server started" bds.log; do sleep 1; done'; then`,
+		"[ -z \"$blocks\" ] || grep -a 'RIFTAL_' bds.log >/out/placed.log || status=1",
 	]);
 	assert.equal(RUN.match(/^\s*bds_log$/gm).length, 2);
 });

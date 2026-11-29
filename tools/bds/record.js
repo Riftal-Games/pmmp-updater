@@ -8,8 +8,13 @@
 // the chosen transport, the capture written to <cache>/captures/<build>/capture.bin.
 //
 // Usage: node tools/bds/record.js [--channel release|preview] [--links-file <json> | --build <version>]
-//   [--sha256 <hex>] [--cache <dir>] [--docker <command>] [--transport nethernet|raknet] [--dry-run]
+//   [--sha256 <hex>] [--cache <dir>] [--docker <command>] [--transport nethernet|raknet] [--blocks] [--dry-run]
 // --build names a version in place of the one the links offer; --sha256 pins its zip.
+// --blocks writes to <cache>/blocks/<build>/ in two runs. blocks-run.sh, on --network none
+// with no client, loads blocks-pack into a fresh level and saves every permutation BDS
+// resolves. run.sh then loads that level on the isolated network with sequential block
+// network IDs, the pack sets each permutation on its own, and the tracer captures the
+// block updates BDS sends of them.
 //
 // Run it where docker is local, as inspect.js says.
 
@@ -104,7 +109,7 @@ async function npmTarballs(cacheDir, log, lock = LOCK, get = fetch) {
 	}
 }
 
-function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet') {
+function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet', blocks = false) {
 	return [
 		'run', '--rm', '--init', '--name', `riftal_smoke_bds_record_${process.pid}`,
 		'--network', `${NET_PREFIX}${process.pid}`, '-m', '2g', '--cpus', '2', '--user', user, '-e', 'HOME=/tmp',
@@ -114,7 +119,21 @@ function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet') {
 		'-v', `${__dirname}:/tool:ro`,
 		'-v', `${PROTOCOL_INFO}:/proto/protocol_info.json:ro`,
 		'-v', `${outDir}:/out`,
-		inspect.IMAGE, 'bash', '/tool/run.sh', build.file, NODE.file, NODE.sha256, transport,
+		...(blocks ? ['-v', `${path.join(outDir, 'level')}:/level:ro`] : []),
+		inspect.IMAGE, 'bash', '/tool/run.sh', build.file, NODE.file, NODE.sha256, transport, ...(blocks ? ['blocks'] : []),
+	];
+}
+
+// The pack's run has no client, so #3's run rule puts it on no network at all.
+function packArgs(build, cacheDir, outDir, user) {
+	return [
+		'run', '--rm', '--init', '--name', `riftal_smoke_bds_blocks_${process.pid}`,
+		'--network', 'none', '-m', '2g', '--cpus', '2', '--user', user, '-e', 'HOME=/tmp',
+		'-v', `${cacheDir}:/bds:ro`,
+		'-v', `${path.join(cacheDir, 'node')}:/node:ro`,
+		'-v', `${__dirname}:/tool:ro`,
+		'-v', `${outDir}:/out`,
+		inspect.IMAGE, 'bash', '/tool/blocks-run.sh', build.file, NODE.file, NODE.sha256,
 	];
 }
 
@@ -195,10 +214,11 @@ async function fetchInputs(build, cacheDir, log) {
 }
 
 async function main(argv, log = (s) => process.stdout.write(`${s}\n`), { seconds = SECONDS, fetchAll = fetchInputs } = {}) {
-	const own = { transport: 'nethernet' };
+	const own = { transport: 'nethernet', blocks: false };
 	const rest = [];
 	for (let i = 0; i < argv.length; i++) {
-		if (!['--transport', '--build', '--sha256'].includes(argv[i])) rest.push(argv[i]);
+		if (argv[i] === '--blocks') own.blocks = true;
+		else if (!['--transport', '--build', '--sha256'].includes(argv[i])) rest.push(argv[i]);
 		else if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw new Error(`${argv[i]} needs a value`);
 		else own[argv[i].slice(2)] = argv[++i];
 	}
@@ -208,26 +228,38 @@ async function main(argv, log = (s) => process.stdout.write(`${s}\n`), { seconds
 	if (own.build && a.links_file) throw new Error('--build and --links-file name the build twice');
 	const build = stage3Build(own.build ? inspect.namedBuild(own.build, a.channel) : inspect.selectBuild(await inspect.readLinks(a), a.channel));
 	if (own.sha256) build.sha256 = own.sha256;
-	const out = path.join(a.cache, 'captures', build.build);
+	const out = path.join(a.cache, own.blocks ? 'blocks' : 'captures', build.build);
 	const me = os.userInfo();
-	const run = dockerArgs(build, a.cache, out, `${me.uid}:${me.gid}`, own.transport);
+	const user = `${me.uid}:${me.gid}`;
+	const run = dockerArgs(build, a.cache, out, user, own.transport, own.blocks);
 	const [container, net] = ['--name', '--network'].map((k) => run[run.indexOf(k) + 1]);
-	const args = ['--kill-after=10', String(seconds), a.docker, ...run];
+	// While the pack places every permutation, run.sh gives the tracer 300 s, not 120.
+	// blocks-run.sh waits up to 300 s for the pack and 60 s for BDS to stop.
+	const args = ['--kill-after=10', String(own.blocks ? seconds + 240 : seconds), a.docker, ...run];
+	const pack = own.blocks ? ['--kill-after=10', String(seconds + 120), a.docker, ...packArgs(build, a.cache, out, user)] : null;
 	log(`BDS Linux ${build.channel} ${build.build}: ${build.url}`);
 	if (a.dry_run) {
 		log(`would write ${path.join(out, 'capture.bin')}`);
+		if (pack) log(`would run timeout ${pack.join(' ')}`);
 		log(`would run timeout ${args.join(' ')}`);
 		return 0;
 	}
 	await fetchAll(build, a.cache, log);
 	const capture = path.join(out, 'capture.bin');
+	// A capture or level left by an earlier run would otherwise be reported as this run's.
+	if (own.blocks) fs.rmSync(out, { recursive: true, force: true });
 	fs.mkdirSync(out, { recursive: true });
-	// A capture left by an earlier run would otherwise be reported as this run's.
 	fs.rmSync(capture, { force: true });
 	const trap = trapSignals();
-	let status;
+	let status = 0;
 	try {
-		status = await onIsolatedNetwork(a.docker, net, container, log, () => timed(args, trap));
+		if (pack) {
+			status = await timed(pack, trap);
+			// A forced timeout can kill the docker CLI while the container runs on.
+			docker(a.docker, ['rm', '-f', pack[pack.indexOf('--name') + 1]]);
+			if (status !== 0) log(`bds record: blocks-run.sh exited ${status}, so no session`);
+		}
+		if (status === 0) status = await onIsolatedNetwork(a.docker, net, container, log, () => timed(args, trap));
 	} finally {
 		trap.release();
 	}
@@ -243,4 +275,4 @@ if (require.main === module) {
 	});
 }
 
-module.exports = { SECONDS, NODE, stage3Build, pinnedFile, nodeTarball, lockProblems, npmTarballs, dockerArgs, trapSignals, timed, fetchInputs, main };
+module.exports = { SECONDS, NODE, stage3Build, pinnedFile, nodeTarball, lockProblems, npmTarballs, dockerArgs, packArgs, trapSignals, timed, fetchInputs, main };

@@ -12,7 +12,9 @@
 //   [--transport nethernet|raknet] [--blocks]
 // With --blocks, for blocks-pack, it asks for a chunk radius of RADIUS and for every
 // sub-chunk of each chunk sent, says it is initialised once all are answered and QUIET ms
-// pass without a join packet, and ends 2 s after the pack's chat line naming RIFTAL_.
+// pass without a join packet, and ends 2 s after the pack's chat line naming RIFTAL_. The
+// session passes only if that is the capture's one RIFTAL_ line and names RIFTAL_DONE,
+// every sub-chunk was answered and SetLocalPlayerAsInitialized was sent.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -146,6 +148,18 @@ function sessionKey(token, privateKey) {
 	return crypto.createHash('sha256').update(salt).update(crypto.diffieHellman({ privateKey, publicKey })).digest();
 }
 
+// Why a --blocks session is no report. Each TextPacket in the capture that names RIFTAL_
+// is one line of the pack's, of the kind it names.
+function blocksProblems(records, ids, blocks) {
+	const kinds = records.filter((r) => r.id === ids.TextPacket).map((r) => [...new Set(r.packet.toString('latin1').match(/RIFTAL_[A-Z_]*/g) || [])]).filter((k) => k.length);
+	const out = [];
+	if (kinds.length > 1 || (kinds[0] || []).length > 1) out.push(`${kinds.flat().length} RIFTAL_ chat lines from blocks-pack, not one`);
+	else if (kinds.length && kinds[0][0] !== 'RIFTAL_DONE') out.push(`blocks-pack ended on ${kinds[0][0]}`);
+	if (blocks.pending > 0) out.push(`${blocks.pending} sub-chunks unanswered`);
+	if (!blocks.initialised) out.push('SetLocalPlayerAsInitialized never sent');
+	return out;
+}
+
 // capture.bin: per packet a u16 BE ID, a u32 BE length, then the packet with its header
 // varint, as BedrockProtocol's PacketPool reads it.
 function encodeCapture(records) {
@@ -203,8 +217,9 @@ function trace(a, log, transport) {
 			else for (const r of records) log(`${r.id}\t${names.get(r.id) || '?'}\t${r.packet.length}`);
 			const missing = WANTED.filter((n) => !records.some((r) => r.id === ids[n]));
 			if (a.blocks && !blocks.done) missing.push('blocks-pack\'s RIFTAL_ chat line');
-			if (error || missing.length) log(`tracer: ${error ? error.message : `missing ${missing.join(', ')}`}`);
-			resolve(error || missing.length ? 1 : 0);
+			const wrong = [...(missing.length ? [`missing ${missing.join(', ')}`] : []), ...(a.blocks ? blocksProblems(records, ids, blocks) : [])];
+			if (error || wrong.length) log(`tracer: ${error ? error.message : wrong.join('; ')}`);
+			resolve(error || wrong.length ? 1 : 0);
 		};
 		const deadline = setTimeout(() => finish(), a.deadline * 1000);
 		const game = (...packets) => link.send(encodeBatch(packets, state));
@@ -260,4 +275,4 @@ function trace(a, log, transport) {
 
 if (require.main === module) trace(parseArgs(process.argv.slice(2)), (s) => process.stdout.write(`${s}\n`)).then((code) => { process.exitCode = code; });
 
-module.exports = { WANTED, varint, readVarint, Cipher, encodeBatch, decodeBatch, makeKeys, jwt, loginPacket, sessionKey, encodeCapture, subChunkRequest, subChunkCount, parseArgs, trace };
+module.exports = { WANTED, varint, readVarint, Cipher, encodeBatch, decodeBatch, makeKeys, jwt, loginPacket, sessionKey, encodeCapture, blocksProblems, subChunkRequest, subChunkCount, parseArgs, trace };

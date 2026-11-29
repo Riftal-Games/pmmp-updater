@@ -1,0 +1,124 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const fx = require('../../test-support/fixtures');
+const record = require('../record');
+
+const PACK = path.join(__dirname, '..', 'blocks-pack');
+const RUN = fs.readFileSync(path.join(__dirname, '..', 'blocks-run.sh'), 'utf8');
+const MAIN = fs.readFileSync(path.join(PACK, 'scripts', 'main.js'), 'utf8');
+const pack = async () => import(`data:text/javascript;base64,${fs.readFileSync(path.join(PACK, 'scripts', 'permutations.js')).toString('base64')}`);
+
+// Invented blocks only. fixture:heart gives `awake` only while `active` is left to it, and
+// fixture:board keeps a `facing` past the listed 0 to 1 up to 3.
+const VALUES = { active: [false, true], heart: ['dormant'], facing: [0, 1] };
+const API = {
+	values: (n) => VALUES[n],
+	resolve: (id, want = {}) => {
+		if (id === 'fixture:board') {
+			if (want.facing > 3) throw new Error('out of range');
+			return { getAllStates: () => ({ facing: 0, ...want }) };
+		}
+		if (want.heart && want.heart !== 'dormant') throw new Error('not listed');
+		return { getAllStates: () => ({ active: false, heart: 'active' in want ? 'dormant' : 'awake', ...want }) };
+	},
+};
+
+test('the pack asks for each state or leaves it to BDS, and walks an int state past its listed values', async () => {
+	const { permutations } = await pack();
+	const heart = [...permutations('fixture:heart', API)].map((p) => p && p.getAllStates());
+	assert.ok(heart.some((s) => s.heart === 'awake') && heart.some((s) => s.heart === 'dormant' && s.active));
+	assert.deepEqual([...permutations('fixture:board', API)].map((p) => p.getAllStates().facing), [0, 0, 1, 2, 3]);
+	assert.throws(() => [...permutations('fixture:board', { ...API, values: () => [] })], /no values/);
+});
+
+test('each slot is its own, two blocks from any other on some axis, above y 264 in chunks within a tick-distance of 4', async () => {
+	const { slot, position } = await pack();
+	const all = Array.from({ length: 15 * 1792 }, (_, n) => slot(n));
+	assert.equal(new Set(all.map((s) => `${s.x},${s.y},${s.z}`)).size, all.length);
+	assert.ok(all.every((s) => [s.x, s.y, s.z].every((v) => v % 2 === 0) && s.y >= 264 && s.y <= 318));
+	assert.ok(all.every((s) => Math.hypot(Math.floor(s.x / 16), Math.floor(s.z / 16)) < 4 && Math.floor(s.x / 16) > 0));
+	assert.throws(() => slot(15 * 1792), /past the last chunk/);
+	assert.deepEqual([position(0), position(4097)], [{ x: 0, y: 0, z: 0 }, { x: 1, y: 1, z: 0 }]);
+});
+
+test('the pack is its own, on an exact @minecraft/server version, and imports only its permutations', () => {
+	const m = JSON.parse(fs.readFileSync(path.join(PACK, 'manifest.json'), 'utf8'));
+	const other = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'script-pack', 'manifest.json'), 'utf8'));
+	assert.equal(new Set([m.header.uuid, m.modules[0].uuid, other.header.uuid, other.modules[0].uuid]).size, 4);
+	assert.match(m.dependencies[0].version, /^\d+\.\d+\.\d+$/);
+	assert.deepEqual([...MAIN.matchAll(/from '([^']+)'/g)].map((x) => x[1]), ['@minecraft/server', './permutations.js']);
+});
+
+test('the pack sends its one chat line only through end, which sends at most once', () => {
+	assert.equal(MAIN.match(/sendMessage\(/g).length, 1);
+	const end = MAIN.slice(MAIN.indexOf('const end = (kind) => {'), MAIN.indexOf('};', MAIN.indexOf('const end = (kind) => {')));
+	assert.match(end, /if \(said\) return;\n\t\tsaid = true;\n\t\tworld\.sendMessage\(kind\);/);
+	assert.deepEqual([...MAIN.matchAll(/end\('(RIFTAL_[A-Z]+)'\)/g)].map((x) => x[1]).sort(), ['RIFTAL_DONE', 'RIFTAL_ERROR']);
+});
+
+test('the pack\'s run has no network, no port, limits, a smoke name and read-only inputs', () => {
+	const args = record.packArgs({ file: 'bedrock-server-9.8.7.6.zip' }, '/cache/bds', '/cache/bds/blocks/9.8.7.6', '1000:1000');
+	assert.match(args[args.indexOf('--name') + 1], /^riftal_smoke_bds_blocks_\d+$/);
+	assert.match(args.join(' '), /^run --rm --init .* --network none -m 2g --cpus 2 --user 1000:1000 /);
+	assert.ok(!args.some((x) => /^(-p|--publish)(=|$)/.test(x)) && args.filter((x) => /^--net/.test(x)).length === 1);
+	assert.deepEqual(args.filter((_, i) => args[i - 1] === '-v' && !args[i].endsWith(':ro')), ['/cache/bds/blocks/9.8.7.6:/out']);
+	assert.deepEqual(args.slice(args.indexOf('bash') + 1), ['/tool/blocks-run.sh', 'bedrock-server-9.8.7.6.zip', record.NODE.file, record.NODE.sha256]);
+});
+
+test('the session with blocks loads the saved level read-only on the isolated network and tells run.sh blocks', () => {
+	const args = record.dockerArgs({ file: 'b.zip' }, '/c', '/c/blocks/9', '1:1', 'nethernet', true);
+	assert.equal(args[args.indexOf('--network') + 1], `riftal_smoke_bds_net_${process.pid}`);
+	const mounts = args.filter((_, i) => args[i - 1] === '-v');
+	assert.deepEqual(mounts.filter((m) => !m.endsWith(':ro')), ['/c/blocks/9:/out']);
+	assert.ok(mounts.some((m) => /^[/\\]c[/\\]blocks[/\\]9[/\\]level:\/level:ro$/.test(m)));
+	assert.deepEqual(args.slice(-2), ['nethernet', 'blocks']);
+	assert.ok(!record.dockerArgs({ file: 'b.zip' }, '/c', '/o', '1:1').some((x) => x === 'blocks' || x.includes('/level')));
+});
+
+test('--blocks runs the pack with no network before the session, and refuses a build that is not Stage 3 first', async () => {
+	const dir = fx.tempDir('bds-blocks-dry');
+	const dry = [];
+	assert.equal(await record.main(['--build', '1.26.70.24', '--channel', 'preview', '--cache', path.join(dir, 'c'), '--blocks', '--dry-run'], (s) => dry.push(s)), 0);
+	assert.equal(dry[1], `would write ${path.join(dir, 'c', 'blocks', '1.26.70.24', 'capture.bin')}`);
+	assert.match(dry[2], new RegExp(`^would run timeout --kill-after=10 ${record.SECONDS + 120} docker run .* --network none .* /tool/blocks-run\\.sh `));
+	assert.match(dry[3], new RegExp(`^would run timeout --kill-after=10 ${record.SECONDS + 240} docker run .* --network riftal_smoke_bds_net_\\d+ .* /tool/run\\.sh .* nethernet blocks$`));
+	let fetched = false;
+	await assert.rejects(record.main(['--build', '1.21.0.1', '--cache', path.join(dir, 'c'), '--blocks'], () => {}, { fetchAll: async () => { fetched = true; } }), /not a Stage 3 build/);
+	assert.equal(fetched, false);
+});
+
+test('blocks-run.sh prints none of bds.log but its line count, its version and its errors, and writes the pack\'s lines to /out', () => {
+	const reads = RUN.split('\n').filter((l) => l.includes('bds.log') && !/^\s*#/.test(l)).map((l) => l.trim());
+	assert.deepEqual(reads, [
+		'echo "== bds.log: $(wc -l <bds.log) lines, its version and errors only" >&2',
+		"grep -aE 'Version: |ERROR\\]' bds.log >&2 || true",
+		'LD_LIBRARY_PATH=. ./bedrock_server <console >bds.log 2>&1 &',
+		`timeout 300 bash -c 'until grep -qE "RIFTAL_(SAVED|ERROR)" bds.log; do kill -0 "$1" 2>/dev/null || exit 1; sleep 1; done' _ "$pid" || status=$?`,
+		'grep -q RIFTAL_SAVED bds.log && ! grep -q RIFTAL_ERROR bds.log || status=1',
+		"grep -a 'RIFTAL_' bds.log >/out/blocks.log || true",
+	]);
+	assert.equal(RUN.match(/^\s*bds_log$/gm).length, 1);
+});
+
+test('blocks-run.sh starts no BDS with any interface but lo, and stops BDS by its own stop command before it copies the level', () => {
+	const lo = RUN.indexOf('if [ "$(ls /sys/class/net)" != lo ]; then');
+	assert.ok(lo > 0 && lo < RUN.indexOf('tar -xzf') && /exit 1\nfi/.test(RUN.slice(lo, RUN.indexOf('fi', lo) + 2)));
+	assert.ok(RUN.indexOf('echo stop >&3') > RUN.indexOf('grep -q RIFTAL_SAVED bds.log'));
+	assert.ok(RUN.indexOf('cp -r worlds/riftal_blocks /out/level') > RUN.indexOf('echo stop >&3'));
+});
+
+test('blocks-run.sh fails on a pack that reported RIFTAL_ERROR, or never RIFTAL_SAVED', { skip: process.platform === 'win32' && 'bash needs a POSIX shell' }, () => {
+	const line = RUN.split('\n').find((l) => l.startsWith('grep -q RIFTAL_SAVED bds.log'));
+	const dir = fx.tempDir('blocks-run');
+	const status = (log) => {
+		fx.writeTree(dir, { 'bds.log': log });
+		return spawnSync('bash', ['-c', `set -euo pipefail; cd "$1"; status=0; ${line}; echo $status`, '_', dir], { encoding: 'utf8' }).stdout.trim();
+	};
+	assert.deepEqual(['x RIFTAL_SAVED {}\n', 'x RIFTAL_SAVED {}\nx RIFTAL_ERROR "e"\n', 'x RIFTAL_ERROR "e"\n', 'nothing\n'].map(status), ['0', '1', '1', '1']);
+	assert.equal(spawnSync('bash', ['-n', path.join(__dirname, '..', 'blocks-run.sh')]).status, 0);
+});

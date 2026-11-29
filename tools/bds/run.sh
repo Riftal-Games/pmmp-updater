@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs inside the container tools/bds/record.js starts, alone on an isolated network.
-# Usage: run.sh <bds zip> <node tarball> <node sha256> <nethernet|raknet>
+# Usage: run.sh <bds zip> <node tarball> <node sha256> <nethernet|raknet> [blocks]
 # Checks and unpacks the pinned Node from the read-only /node mount with the container's
 # own tools, unpacks BDS from the read-only cache onto the container's disk with it,
 # starts BDS offline on the given transport and runs tracer.js against it on the same one.
@@ -43,10 +43,22 @@ cd bds
 # BDS still listens with transport=raknet, though it logs that only NetherNet takes logins.
 # A key Mojang renames would otherwise leave its default in place, online mode included.
 # Hashed block network IDs name a state with no palette of BDS's, which decode.js needs.
-for kv in online-mode=false allow-list=false "transport=$4" enable-lan-visibility=false block-network-ids-are-hashes=true; do
+# With "blocks", the IDs are sequential, each a state's index, and the level blocks-run.sh
+# saved, at /level, is loaded with blocks-pack; tick-distance=4 is the radius the chunks
+# the pack sets blocks in lie within, since the Script API reads no block outside it.
+blocks=${5:-}
+[[ -z $blocks || $blocks = blocks ]] || { echo "run.sh: the fifth argument is blocks or nothing" >&2; exit 1; }
+hashes=true
+[ -z "$blocks" ] || hashes=false
+for kv in online-mode=false allow-list=false "transport=$4" enable-lan-visibility=false "block-network-ids-are-hashes=$hashes" ${blocks:+level-name=riftal_blocks tick-distance=4 content-log-console-output-enabled=true}; do
 	sed -i "s/^${kv%%=*}=.*/$kv/" server.properties
 	grep -qx "$kv" server.properties || { echo "server.properties has no ${kv%%=*} key" >&2; exit 1; }
 done
+if [ -n "$blocks" ]; then
+	mkdir -p worlds
+	cp -r /level worlds/riftal_blocks
+	cp -r /tool/blocks-pack behavior_packs/riftal_blocks
+fi
 
 sockets() {
 	echo "== sockets $1" >&2
@@ -73,7 +85,11 @@ grep -qx 1 /proc/sys/net/ipv6/conf/eth0/disable_ipv6 && echo "== eth0 disable_ip
 ! timeout 10 getent ahosts example.com >&2 && echo "== example.com resolves to no address" >&2 || refuse "example.com resolves"
 
 status=0
-timeout 120 "$node" /tool/tracer.js --protocol-info /proto/protocol_info.json --out /out --transport "$4" || status=$?
+seconds=120
+[ -z "$blocks" ] || seconds=300
+timeout "$seconds" "$node" /tool/tracer.js --protocol-info /proto/protocol_info.json --out /out --transport "$4" ${blocks:+--blocks --deadline 280} || status=$?
 sockets "after the session"
+# The pack's lines name BDS's blocks and states, so they go to /out and are never printed.
+[ -z "$blocks" ] || grep -a 'RIFTAL_' bds.log >/out/placed.log || status=1
 bds_log
 exit "$status"

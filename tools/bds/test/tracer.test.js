@@ -152,7 +152,7 @@ test('with --blocks it asks for each chunk\'s sub-chunks, says it is initialised
 test('with --blocks a sub-chunk left unanswered keeps the pack from starting, and the session fails at its deadline', async () => {
 	const { code, sent, lines } = await blocksSession(23, 1);
 	assert.deepEqual([code, sent.map((p) => p.id)], [1, [193, 1, 4, 69, 175]]);
-	assert.match(lines.at(-1), /^tracer: missing blocks-pack's RIFTAL_ chat line$/);
+	assert.match(lines.at(-1), /^tracer: missing blocks-pack's RIFTAL_ chat line; 1 sub-chunks unanswered; SetLocalPlayerAsInitialized never sent$/);
 });
 
 test('with --blocks a WANTED packet that comes after the sub-chunks still lets it say it is initialised', async () => {
@@ -177,6 +177,26 @@ test('with --blocks the session outlasts the WANTED packets by more than 2 s and
 	const { code, timeline, lines } = await blocksSession(24, 10, false, { answer: { 113: [[9, 'fixture chat']] }, later: [[113, 3000, 9, 'RIFTAL_DONE']] });
 	assert.deepEqual([code, timeline], [0, [193, 1, 4, 69, 175, 113, '<9']]);
 	assert.ok(lines.includes('9\tTextPacket\t2 packets'));
+});
+
+test('with --blocks the pack\'s line naming RIFTAL_ERROR, or any kind but RIFTAL_DONE, fails the session', async () => {
+	for (const kind of ['RIFTAL_ERROR', 'RIFTAL_SAVED']) {
+		const { code, lines } = await blocksSession(24, 10, false, { answer: { 113: [[9, kind]] } });
+		assert.deepEqual([code, lines.at(-1)], [1, `tracer: blocks-pack ended on ${kind}`]);
+	}
+});
+
+test('with --blocks a second RIFTAL_ line in the capture fails the session, in its own packet or in the same one', async () => {
+	const after = await blocksSession(24, 10, false, { later: [[113, 500, 9, 'RIFTAL_DONE']] });
+	assert.deepEqual([after.code, after.lines.at(-1)], [1, 'tracer: 2 RIFTAL_ chat lines from blocks-pack, not one']);
+	const one = await blocksSession(24, 10, false, { answer: { 113: [[9, 'RIFTAL_DONE RIFTAL_ERROR']] } });
+	assert.deepEqual([one.code, one.lines.at(-1)], [1, 'tracer: 2 RIFTAL_ chat lines from blocks-pack, not one']);
+});
+
+test('with --blocks a RIFTAL_DONE fails the session while a sub-chunk is unanswered and SetLocalPlayerAsInitialized was never sent', async () => {
+	const { code, sent, lines } = await blocksSession(23, 10, false, { answer: { 175: [[174, [0, 0, ...Array(12).fill(0), 23]], [9, 'RIFTAL_DONE']] } });
+	assert.deepEqual([code, sent.map((p) => p.id)], [1, [193, 1, 4, 69, 175]]);
+	assert.equal(lines.at(-1), 'tracer: 1 sub-chunks unanswered; SetLocalPlayerAsInitialized never sent');
 });
 
 test('a capture record is the ID, the length, then the packet, and arguments need both paths', () => {

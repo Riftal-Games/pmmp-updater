@@ -49,6 +49,7 @@ test('run.sh prints none of bds.log but its line count, its version and its erro
 		"grep -aE 'Version: |ERROR\\]' bds.log >&2 || true",
 		'LD_LIBRARY_PATH=. ./bedrock_server </dev/null >bds.log 2>&1 &',
 		`if ! timeout 180 bash -c 'until grep -q "Server started" bds.log; do sleep 1; done'; then`,
+		"[ -z \"$blocks\" ] || grep -a 'RIFTAL_' bds.log >/out/placed.log || status=1",
 	]);
 	assert.equal(RUN.match(/^\s*bds_log$/gm).length, 2);
 });
@@ -73,4 +74,20 @@ test('bds_log shows the version and error lines of a synthetic log and nothing e
 	assert.equal(r.stderr, '== bds.log: 6 lines, its version and errors only\n[2026-01-01 00:00:00:002 INFO] Version: 9.8.7.6\n[2026-01-01 00:00:00:004 ERROR] synthetic failure\n');
 	fx.writeTree(dir, { 'bds.log': 'nothing matches\n' });
 	assert.equal(spawnSync('bash', ['-c', `set -euo pipefail; cd "$1"; ${fn}bds_log; echo ok`, 'bds_log', dir], { encoding: 'utf8' }).stdout, 'ok\n');
+});
+
+test('the blocks input is a boolean, false unless asked for, and reaches record.js only through env', () => {
+	assert.match(JOB, /\n {6}blocks:\n {8}description: [^\n]+\n {8}type: boolean\n {8}default: false\n/);
+	assert.ok(code.includes('          BLOCKS: ${{ inputs.blocks }}'));
+	assert.ok(code.includes('          if [ "$BLOCKS" = true ]; then set -- "$@" --blocks; fi'));
+});
+
+test('the record step passes --blocks to record.js only when the blocks input is true', { skip: process.platform === 'win32' && 'bash needs a POSIX shell' }, () => {
+	const start = JOB.indexOf('        run: |\n          set -- --build');
+	const step = JOB.slice(start, JOB.indexOf('\n\n', start)).split('\n').slice(1).map((l) => l.slice(10)).join('\n');
+	const argv = (blocks) => spawnSync('bash', ['-c', `set -euo pipefail; node() { printf '%s\n' "$@"; }\n${step}`], { encoding: 'utf8', env: { ...process.env, BUILD: '9.8.7.6', CHANNEL: 'release', SHA256: '', BLOCKS: blocks, RUNNER_TEMP: '/t' } }).stdout.trim().split('\n');
+	const plain = ['tools/bds/record.js', '--build', '9.8.7.6', '--channel', 'release', '--cache', '/t/bds'];
+	assert.deepEqual(argv('false'), plain);
+	assert.deepEqual(argv(''), plain);
+	assert.deepEqual(argv('true'), [...plain, '--blocks']);
 });

@@ -35,7 +35,11 @@ The design source of truth is `../docs/design-plan.md`. Hard rules 2 and 3 apply
 
 ## How pmmp-core consumes it
 
-pmmp-core carries this repository as a submodule and resolves the four packages through composer `path` repositories, with `options.symlink: false` and `options.versions` giving each package its version. Until that switch-over lands, pmmp-core still resolves them from Packagist.
+Since Riftal-Games/PocketMine-MP#281, pmmp-core builds against this repository at the commit its submodule records, not against Packagist.
+
+- **Submodule.** `deps/pmmp-updater`, marked `update = none` in `.gitmodules`, so `submodules: true` checkouts and `git submodule update --init` skip it. A change here reaches pmmp-core only when pmmp-core moves the submodule.
+- **CI.** The composite action `.github/actions/pmmp-updater` checks out the recorded commit with the `PMMP_UPDATER_READ_TOKEN` secret, before every `composer install` and image build.
+- **Composer.** Four `path` repositories under `deps/pmmp-updater/packages/`, with `options.symlink: false` and `options.versions` giving each package its version. `docker/Dockerfile` copies `deps/pmmp-updater/packages` in before `composer install`.
 
 ## Self-improvement
 

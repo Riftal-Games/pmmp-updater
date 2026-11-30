@@ -1,0 +1,160 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const fx = require('../../test-support/fixtures');
+const delta = require('../blocks-delta');
+const cmp = require('../blocks-compare');
+
+// Invented blocks, written as BDS would save and send them. fixture:frame gains `check`, and
+// fixture:void is a leftover the pack sets in the level, since no structure holds it.
+const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+const leStr = (s) => { const b = Buffer.from(s); return Buffer.concat([Buffer.from([b.length & 0xff, b.length >> 8]), b]); };
+const leValue = (t, v) => {
+	if (t === 1) return Buffer.from([v & 0xff]);
+	if (t === 3) return u32(v);
+	if (t === 8) return leStr(v);
+	if (t === 9) return Buffer.concat([Buffer.from([v[0]]), u32(v[1].length), ...v[1].map((x) => leValue(v[0], x))]);
+	return Buffer.concat([...v.map(([k, tt, x]) => Buffer.concat([Buffer.from([tt]), leStr(k), leValue(tt, x)])), Buffer.from([0])]);
+};
+const leRoot = (c) => Buffer.concat([Buffer.from([10]), leStr(''), leValue(10, c)]);
+const varint = (n) => (n > 0x7f ? Buffer.concat([Buffer.from([(n & 0x7f) | 0x80]), varint(n >> 7)]) : Buffer.from([n]));
+
+const state = (name, states = {}, version = 1) => ({
+	c: [['name', 8, name], ['states', 10, Object.entries(states).map(([k, v]) => (typeof v === 'boolean' ? [k, 1, Number(v)] : [k, typeof v === 'number' ? 3 : 8, v]))], ['version', 3, version]],
+	key: `${name}${JSON.stringify(states)}`,
+});
+const OLD = [state('fixture:air'), state('fixture:lamp', { lit: false }), state('fixture:lamp', { lit: true }), state('fixture:frame', { stability: 0 }), state('fixture:frame', { stability: 1 }), state('fixture:void')];
+const NEW = [
+	state('fixture:air', {}, 2), state('fixture:lamp', { lit: false }, 2), state('fixture:lamp', { lit: true }, 2),
+	...[0, 1].flatMap((s) => [false, true].map((check) => state('fixture:frame', { stability: s, check }, 2))), state('fixture:void', {}, 2),
+];
+
+// One log file of one write batch: the template, and each leftover alone in a sub-chunk.
+function level(dir, states) {
+	const [list, leftover] = [states.slice(0, -1), states.slice(-1)];
+	const template = [['structure', 10, [['palette', 10, [['default', 10, [['block_palette', 9, [10, list.map((s) => s.c)]]]]]]]]];
+	const ops = [['structuretemplate_riftal:blocks', leRoot(template)], ...leftover.map((s, i) => [Buffer.concat([u32(1 + i), u32(-3), Buffer.from([0x2f, 16])]).toString('latin1'), Buffer.concat([Buffer.from([9, 1, 16, 0]), leRoot(s.c)])])];
+	const batch = Buffer.concat([Buffer.alloc(8, 0), u32(ops.length), ...ops.map(([k, v]) => Buffer.concat([Buffer.from([1]), varint(k.length), Buffer.from(k, 'latin1'), varint(v.length), v]))]);
+	const saved = { structure: list.length, leftover: leftover.map((s) => s.key) };
+	return fx.writeTree(dir, {
+		'level/db/000003.log': Buffer.concat([u32(0), Buffer.from([batch.length & 0xff, batch.length >> 8, 1]), batch]),
+		'blocks.log': `[2026-12-01 10:00:00:000 INFO] [Scripting] RIFTAL_SAVED ${JSON.stringify(saved)}\n`,
+	});
+}
+
+// Every state but air at its own slot, air last over slot 0, each sent as its index. The
+// first block at slot 0 is sent twice, and the lit lamp turns into the unlit one, so it is
+// not kept.
+const at = (n) => ({ x: 2 * n, y: 264, z: 0 });
+function target(dir, states, { ids = states.map((_, i) => i), drop = [], updates = (u) => u } = {}) {
+	const placed = [...states.slice(1).map((s, i) => [s, at(i)]), [states[0], at(0)]].filter(([s]) => !drop.includes(s));
+	const log = placed.map(([s, p]) => `[INFO] RIFTAL_PLACED ${JSON.stringify({ at: p, [s === states[states.length - 1] ? 'level' : 'structure']: p, key: s.key })}`);
+	const sends = { 1: [ids[1], ids[1]], 2: [ids[2], 1] };
+	const list = placed.flatMap(([s, p]) => (sends[states.indexOf(s)] || [ids[states.indexOf(s)]]).map((id) => [p.x, p.y, p.z, id, 3, 0]));
+	fx.writeTree(level(dir, states), { 'placed.log': [...log, `[INFO] RIFTAL_PLACED_ALL {"placed":${placed.length}}`, 'RIFTAL_DONE'].join('\n') });
+	return { start_game: { hashes: false }, block_updates: [[2, 264, 0, 99, 3, 1], ...updates(list)] };
+}
+
+function setup(build = '1.26.70.22', states = NEW, over = {}) {
+	const root = fx.tempDir('bds-compare');
+	const dump = target(path.join(root, build), states, over);
+	level(path.join(root, '1.26.60.6'), OLD);
+	fs.writeFileSync(path.join(root, 'ours.nbt'), delta.encode(OLD.map((s) => s.c)));
+	fs.writeFileSync(path.join(root, 'dump.json'), JSON.stringify(over.dump ? over.dump(dump) : dump));
+	const args = ['--new', path.join(root, build), '--old', path.join(root, '1.26.60.6'), '--base', path.join(root, 'ours.nbt')];
+	return { root, args, out: path.join(root, build, 'canonical_block_states.nbt'), dump };
+}
+const go = (args, run) => {
+	const lines = [];
+	const code = cmp.main(args, (s) => lines.push(s), run);
+	return { code, text: lines.join('\n') };
+};
+
+test('the target build gives each kept state its sent ID and the rest our order, and writes the file and its report', () => {
+	const { root, args, out, dump } = setup();
+	const calls = [];
+	const run = (cmd, a) => { calls.push([cmd, ...a]); return { status: 0, stdout: a[0] === 'image' ? 'sha256:feed\n' : JSON.stringify(dump) }; };
+	const { code, text } = go(args, run);
+	assert.equal(code, 0, text);
+	assert.deepEqual(calls.map((c) => c.slice(0, 3)), [['docker', 'image', 'inspect'], ['timeout', '--kill-after=10', '300'], ['docker', 'rm', '-f']]);
+	assert.ok(calls[1].some((x) => x.endsWith(`${path.join(root, '1.26.70.22', 'capture.bin')}:/capture.bin:ro`)));
+	assert.ok(fs.readFileSync(out).equals(delta.encode(NEW.map((s) => s.c))));
+	assert.equal(`${text}\n`, fs.readFileSync(path.join(root, '1.26.70.22', 'blocks-report.txt'), 'utf8'));
+	assert.match(text, /^run: holds$/m);
+	assert.match(text, /^not kept, so not sent: listed \(1\)\n {2}fixture:lamp\{"lit":true\} at 2,264,0: sent as 2 and 1$/m);
+	assert.match(text, /^ {4}inherited fixture:lamp\[lit=b:1\] at 2$/m);
+	assert.match(text, /^ {4}added fixture:frame\[check=b:1,stability=i:1\], sent 6$/m);
+	assert.match(text, /^ {4}removed fixture:frame\[stability=i:0\], ours 3$/m);
+	assert.match(text, /\nMATCH, written to .*canonical_block_states\.nbt$/);
+});
+
+test('two states sent as one ID count as not sent, and a changed block left unsent is a MISMATCH that writes nothing', () => {
+	const { args, out } = setup('1.26.70.22', NEW, { ids: NEW.map((_, i) => (i === 4 ? 3 : i)) });
+	fs.writeFileSync(out, 'stale');
+	const { code, text } = go([...args, '--dump', path.join(path.dirname(out), '..', 'dump.json')]);
+	assert.equal(code, 1);
+	assert.equal(fs.existsSync(out), false);
+	assert.match(text, /^ {2}fixture:frame\{"stability":0,"check":true\}: sent as 3, as 1 other states were$/m);
+	assert.match(text, /^ {2}fixture:frame\[check=b:0,stability=i:0\] was not sent, and its block changed$/m);
+	assert.match(text, /\nMISMATCH, nothing written$/);
+});
+
+test('one update at slot 0 keeps neither state set there', () => {
+	const { root, args } = setup('1.26.70.22', NEW, { updates: (u) => u.filter(([x, , , id]) => x !== 0 || id !== 1) });
+	const { code, text } = go([...args, '--dump', path.join(root, 'dump.json')]);
+	assert.equal(code, 0, text);
+	assert.match(text, /^ {2}fixture:lamp\{"lit":false\} at 0,264,0: no update of its own\n {2}fixture:air\{\} at 0,264,0: no update of its own$/m);
+});
+
+test('a leftover never placed, a hashed capture, an error line or a short count is a run MISMATCH', () => {
+	const cases = [
+		[{ drop: [NEW[7]] }, /^ {2}fixture:void\{\} is a leftover the pack never placed$/m],
+		[{ dump: (d) => ({ ...d, start_game: { hashes: true } }) }, /^ {2}the capture has no StartGamePacket with sequential block network IDs$/m],
+	];
+	for (const [over, line] of cases) {
+		const { root, args } = setup('1.26.70.22', NEW, over);
+		const { code, text } = go([...args, '--dump', path.join(root, 'dump.json')]);
+		assert.equal(code, 1);
+		assert.match(text, /^run: MISMATCH \(\d\)$/m);
+		assert.match(text, line);
+	}
+	const { root, args } = setup();
+	const placed = path.join(root, '1.26.70.22', 'placed.log');
+	fs.writeFileSync(placed, `${fs.readFileSync(placed, 'utf8').replace('"placed":8', '"placed":3')}\n[INFO] RIFTAL_ERROR "boom"`);
+	const { text } = go([...args, '--dump', path.join(root, 'dump.json')]);
+	assert.match(text, /^ {2}the pack logged RIFTAL_ERROR boom$/m);
+	assert.match(text, /^ {2}.*placed\.log holds 8 RIFTAL_PLACED lines, and no RIFTAL_PLACED_ALL counts them$/m);
+});
+
+test('the control on 1.26.63.1 gives our file back entry for entry, and names each entry it does not', () => {
+	const { root, args, out } = setup('1.26.63.1', OLD);
+	const { code, text } = go([...args, '--control', '--dump', path.join(root, 'dump.json')]);
+	assert.equal(code, 0, text);
+	assert.match(text, /^e, control: holds$/m);
+	assert.ok(fs.readFileSync(out).equals(fs.readFileSync(path.join(root, 'ours.nbt'))));
+	const swapped = setup('1.26.63.1', OLD, { ids: [1, 0, 2, 3, 4, 5] });
+	const r = go([...swapped.args, '--control', '--dump', path.join(swapped.root, 'dump.json')]);
+	assert.equal(r.code, 1);
+	assert.match(r.text, /^e, control: MISMATCH, not our file entry for entry \(2\)\n {2}0: got fixture:lamp\[lit=b:0\] v1, ours fixture:air\[\] v1$/m);
+	// Every state in our order with a to d holding, but each at another version.
+	const bumped = setup('1.26.63.1', OLD.map((s) => ({ ...s, c: s.c.map(([k, t, v]) => [k, t, k === 'version' ? 2 : v]) })));
+	const v = go([...bumped.args, '--control', '--dump', path.join(bumped.root, 'dump.json')]);
+	assert.equal(v.code, 1);
+	assert.match(v.text, /^MATCH$/m);
+	assert.match(v.text, /^e, control: MISMATCH, not our file entry for entry \(6\)$/m);
+});
+
+test('the builds are the ruling\'s, and nothing is written into this repository', () => {
+	const { root, args } = setup();
+	const repo = path.join(__dirname, '..', '..', '..');
+	assert.throws(() => cmp.parseArgs(['--new', path.join(root, '1.26.70.22')]), /give --new and --old/);
+	assert.throws(() => cmp.parseArgs([...args, '--control']), /--new is 1\.26\.70\.22, not 1\.26\.63\.1/);
+	assert.throws(() => cmp.parseArgs(['--new', path.join(root, '1.26.63.1'), '--old', path.join(root, '1.26.60.6')]), /not 1\.26\.70\.<n>/);
+	assert.throws(() => cmp.parseArgs(['--new', path.join(root, '1.26.70.22'), '--old', path.join(root, '1.26.61.1')]), /--old is 1\.26\.61\.1, not 1\.26\.60\.6/);
+	assert.throws(() => cmp.parseArgs([...args, '--out', path.join(repo, 'packages', 'x.nbt')]), /is inside this repository/);
+	assert.throws(() => cmp.packKey('fixture:air'), /not a key blocks-pack logs/);
+	assert.equal(cmp.packKey('fixture:x{"up":true,"n":2,"f":"a"}'), 'fixture:x[f=s:"a",n=i:2,up=b:1]');
+});

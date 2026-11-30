@@ -92,3 +92,50 @@ test('the record step passes --blocks to record.js only when the blocks input is
 	assert.deepEqual(argv(''), plain);
 	assert.deepEqual(argv('true'), [...plain, '--blocks']);
 });
+
+const COMPARE_STEPS = ["Record BDS 1.26.60.6's blocks", "Record the build's blocks", 'Compare the two blocks runs'];
+
+function stepRun(name) {
+	const at = JOB.indexOf(`      - name: ${name}\n`);
+	assert.notEqual(at, -1, name);
+	const start = JOB.indexOf('        run: |\n', at);
+	return JOB.slice(start, JOB.indexOf('\n\n', start)).split('\n').slice(1).map((l) => l.slice(10)).join('\n');
+}
+
+function runStep(name, env) {
+	const r = spawnSync('bash', ['-c', `set -euo pipefail; node() { printf '%s\n' "$@"; }\n${stepRun(name)}`], { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: '/t', ...env } });
+	return { status: r.status, stderr: r.stderr, argv: r.stdout.trim() === '' ? [] : r.stdout.trim().split('\n') };
+}
+
+test('each compare step runs only when the compare input is true', () => {
+	for (const name of COMPARE_STEPS) assert.ok(JOB.includes(`\n      - name: ${name}\n        if: inputs.compare\n`), name);
+	assert.equal(code.filter((l) => l === '        if: inputs.compare').length, COMPARE_STEPS.length);
+});
+
+test('the old palette step refuses build 1.26.60.6 with exit 2 before record.js runs', { skip: process.platform === 'win32' && 'bash needs a POSIX shell' }, () => {
+	const r = runStep(COMPARE_STEPS[0], { BUILD: '1.26.60.6', OLD_SHA256: '' });
+	assert.equal(r.status, 2);
+	assert.deepEqual(r.argv, []);
+	assert.match(r.stderr, /compare needs a build other than 1\.26\.60\.6/);
+});
+
+test('the old palette step records 1.26.60.6 on release with --blocks, and --sha256 only when old_sha256 is set', { skip: process.platform === 'win32' && 'bash needs a POSIX shell' }, () => {
+	const env = { BUILD: '1.26.70.22', CHANNEL: 'preview', SHA256: 'f'.repeat(64) };
+	const plain = ['tools/bds/record.js', '--build', '1.26.60.6', '--channel', 'release', '--cache', '/t/bds', '--blocks'];
+	const empty = runStep(COMPARE_STEPS[0], { ...env, OLD_SHA256: '' });
+	assert.equal(empty.status, 0);
+	assert.deepEqual(empty.argv, plain);
+	const pinned = runStep(COMPARE_STEPS[0], { ...env, OLD_SHA256: 'a'.repeat(64) });
+	assert.equal(pinned.status, 0);
+	assert.deepEqual(pinned.argv, [...plain, '--sha256', 'a'.repeat(64)]);
+});
+
+test('the compare step passes --control for the control build 1.26.63.1 alone', { skip: process.platform === 'win32' && 'bash needs a POSIX shell' }, () => {
+	const args = (build) => ['tools/bds/blocks-compare.js', '--old', '/t/bds/blocks/1.26.60.6', '--new', `/t/bds/blocks/${build}`];
+	const control = runStep(COMPARE_STEPS[2], { BUILD: '1.26.63.1' });
+	assert.equal(control.status, 0);
+	assert.deepEqual(control.argv, [...args('1.26.63.1'), '--control']);
+	const preview = runStep(COMPARE_STEPS[2], { BUILD: '1.26.70.22' });
+	assert.equal(preview.status, 0);
+	assert.deepEqual(preview.argv, args('1.26.70.22'));
+});

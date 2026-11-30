@@ -36,10 +36,11 @@ test('the job runs no container itself, publishes nothing and uploads or caches 
 });
 
 test('inputs reach the run only through env, and BDS and its output live under RUNNER_TEMP, removed after every run', () => {
-	for (const l of code.filter((x) => x.includes('${{'))) assert.match(l, /^ {10}[A-Z0-9_]+: \$\{\{ inputs\.[a-z0-9_]+ \}\}$/, l);
+	const conditions = ['    timeout-minutes: ${{ inputs.compare && 75 || 30 }}', '        if: ${{ !inputs.compare }}'];
+	for (const l of code.filter((x) => x.includes('${{') && !conditions.includes(x))) assert.match(l, /^ {10}[A-Z0-9_]+: \$\{\{ inputs\.[a-z0-9_]+ \}\}$/, l);
 	assert.match(JOB, /\n {10}set -- --build "\$BUILD" --channel "\$CHANNEL" --cache "\$RUNNER_TEMP\/bds"\n(?: {10}.*\n)* {10}node tools\/bds\/record\.js "\$@"\n/);
 	assert.match(JOB, /\n {6}- name: [^\n]+\n {8}if: always\(\)\n {8}run: rm -rf "\$RUNNER_TEMP\/bds"\n/);
-	assert.match(JOB, /\n {4}timeout-minutes: \d+\n/);
+	assert.ok(code.includes('    timeout-minutes: ${{ inputs.compare && 75 || 30 }}'));
 });
 
 test('run.sh prints none of bds.log but its line count, its version and its errors', () => {

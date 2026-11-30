@@ -49,7 +49,7 @@ function parseArgs(args) {
 	// Preview data never merges, and a result reaches packages/ only by a version run's own
 	// commit, so the tool never writes or removes a file in this repository.
 	const rel = path.relative(pkg.REPO, out);
-	if (!rel.startsWith('..') && !path.isAbsolute(rel)) fail(`--out ${out} is inside this repository`);
+	if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) fail(`--out ${out} is inside this repository`);
 	return { ...v, out };
 }
 
@@ -135,7 +135,8 @@ function sent(dir, dump, now, problems, notKept) {
 
 function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync) {
 	const a = parseArgs(argv);
-	const dump = JSON.parse(a.dump ? fs.readFileSync(a.dump, 'utf8') : decode.decodeCapture(path.join(a.new, 'capture.bin'), a.image, a.docker, run).text);
+	const decoded = a.dump ? { text: fs.readFileSync(a.dump, 'utf8') } : decode.decodeCapture(path.join(a.new, 'capture.bin'), a.image, a.docker, run);
+	const dump = JSON.parse(decoded.text);
 	const ours = fs.readFileSync(a.base);
 	const base = delta.decode(ours);
 	const [old, now] = [palette(a.old), palette(a.new)];
@@ -148,7 +149,7 @@ function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync
 
 	const part = (label, xs, what) => [xs.length ? `${label}: ${what} (${xs.length})` : `${label}: holds`, ...xs.map((s) => `  ${s}`)];
 	const text = [
-		`BDS ${buildOf(a.new)} against BDS ${OLD}'s palette and ${a.base} (sha256 ${crypto.createHash('sha256').update(ours).digest('hex')})`,
+		`BDS ${buildOf(a.new)} against BDS ${OLD}'s palette and ${a.base} (sha256 ${crypto.createHash('sha256').update(ours).digest('hex')}), its capture ${a.dump ? `read from --dump ${a.dump}` : `decoded in ${a.image} (${decoded.image})`}`,
 		...part('run', problems, 'MISMATCH'),
 		...part('not kept, so not sent', notKept, 'listed'),
 		delta.render(r.report),

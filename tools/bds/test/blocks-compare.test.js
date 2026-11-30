@@ -83,6 +83,7 @@ test('the target build gives each kept state its sent ID and the rest our order,
 	assert.ok(calls[1].some((x) => x.endsWith(`${path.join(root, '1.26.70.22', 'capture.bin')}:/capture.bin:ro`)));
 	assert.ok(fs.readFileSync(out).equals(delta.encode(NEW.map((s) => s.c))));
 	assert.equal(`${text}\n`, fs.readFileSync(path.join(root, '1.26.70.22', 'blocks-report.txt'), 'utf8'));
+	assert.match(text.split('\n')[0], /^BDS 1\.26\.70\.22 against .*, its capture decoded in local-pocketmine-mp:latest \(sha256:feed\)$/);
 	assert.match(text, /^run: holds$/m);
 	assert.match(text, /^not kept, so not sent: listed \(1\)\n {2}fixture:lamp\{"lit":true\} at 2,264,0: sent as 2 and 1$/m);
 	assert.match(text, /^ {4}inherited fixture:lamp\[lit=b:1\] at 2$/m);
@@ -106,6 +107,7 @@ test('one update at slot 0 keeps neither state set there', () => {
 	const { root, args } = setup('1.26.70.22', NEW, { updates: (u) => u.filter(([x, , , id]) => x !== 0 || id !== 1) });
 	const { code, text } = go([...args, '--dump', path.join(root, 'dump.json')]);
 	assert.equal(code, 0, text);
+	assert.ok(text.split('\n')[0].endsWith(`, its capture read from --dump ${path.join(root, 'dump.json')}`), text);
 	assert.match(text, /^ {2}fixture:lamp\{"lit":false\} at 0,264,0: no update of its own\n {2}fixture:air\{\} at 0,264,0: no update of its own$/m);
 });
 
@@ -124,9 +126,35 @@ test('a leftover never placed, a hashed capture, an error line or a short count 
 	const { root, args } = setup();
 	const placed = path.join(root, '1.26.70.22', 'placed.log');
 	fs.writeFileSync(placed, `${fs.readFileSync(placed, 'utf8').replace('"placed":8', '"placed":3')}\n[INFO] RIFTAL_ERROR "boom"`);
-	const { text } = go([...args, '--dump', path.join(root, 'dump.json')]);
+	const { code, text } = go([...args, '--dump', path.join(root, 'dump.json')]);
+	assert.equal(code, 1);
 	assert.match(text, /^ {2}the pack logged RIFTAL_ERROR boom$/m);
 	assert.match(text, /^ {2}.*placed\.log holds 8 RIFTAL_PLACED lines, and no RIFTAL_PLACED_ALL counts them$/m);
+});
+
+test('three states placed at one slot are refused', () => {
+	const { root, args } = setup();
+	const placed = path.join(root, '1.26.70.22', 'placed.log');
+	fs.writeFileSync(placed, fs.readFileSync(placed, 'utf8').replace('"at":{"x":2,', '"at":{"x":0,'));
+	assert.throws(() => go([...args, '--dump', path.join(root, 'dump.json')]), /3 states were placed at 0,264,0, more than this tool tells apart/);
+});
+
+test('a palette is refused when the SAVED line, the template or a leftover does not account for it', () => {
+	const cases = [
+		['blocks.log', () => '', /blocks\.log holds 0 RIFTAL_SAVED lines, not one$/],
+		['blocks.log', (t) => t + t, /blocks\.log holds 2 RIFTAL_SAVED lines, not one$/],
+		['blocks.log', (t) => t.replace('RIFTAL_SAVED {', 'RIFTAL_SAVED {{'), /blocks\.log has a RIFTAL_SAVED line that is not JSON$/],
+		['blocks.log', (t) => t.replace('"structure":5', '"structure":4'), /structure palette holds 5 states, and the pack saved 4$/],
+		['blocks.log', (t) => t.replace('fixture:void{}', 'fixture:gone{}'), /level holds no fixture:gone\{\}, which the pack set in it$/],
+		['level/db/000003.log', (t) => t.replace('riftal:blocks', 'riftal:blockz'), /level holds 0 templates named riftal:blocks, not one$/],
+	];
+	for (const [file, edit, refusal] of cases) {
+		const dir = level(fx.tempDir('bds-compare-palette'), OLD);
+		assert.equal(cmp.palette(dir).states.length, OLD.length);
+		const f = path.join(dir, file);
+		fs.writeFileSync(f, edit(fs.readFileSync(f, 'latin1')), 'latin1');
+		assert.throws(() => cmp.palette(dir), refusal);
+	}
 });
 
 test('the control on 1.26.63.1 gives our file back entry for entry, and names each entry it does not', () => {
@@ -155,6 +183,8 @@ test('the builds are the ruling\'s, and nothing is written into this repository'
 	assert.throws(() => cmp.parseArgs(['--new', path.join(root, '1.26.63.1'), '--old', path.join(root, '1.26.60.6')]), /not 1\.26\.70\.<n>/);
 	assert.throws(() => cmp.parseArgs(['--new', path.join(root, '1.26.70.22'), '--old', path.join(root, '1.26.61.1')]), /--old is 1\.26\.61\.1, not 1\.26\.60\.6/);
 	assert.throws(() => cmp.parseArgs([...args, '--out', path.join(repo, 'packages', 'x.nbt')]), /is inside this repository/);
+	assert.throws(() => cmp.parseArgs([...args, '--out', path.join(repo, '..x', 'y.nbt')]), /is inside this repository/);
+	assert.equal(cmp.parseArgs([...args, '--out', path.join(repo, '..', 'y.nbt')]).out, path.resolve(repo, '..', 'y.nbt'));
 	assert.throws(() => cmp.packKey('fixture:air'), /not a key blocks-pack logs/);
 	assert.equal(cmp.packKey('fixture:x{"up":true,"n":2,"f":"a"}'), 'fixture:x[f=s:"a",n=i:2,up=b:1]');
 });

@@ -12,9 +12,10 @@
 //   [--transport nethernet|raknet] [--blocks]
 // With --blocks, for blocks-pack, it asks for a chunk radius of RADIUS and for every
 // sub-chunk of each chunk sent, says it is initialised once all are answered and QUIET ms
-// pass without a join packet, and ends 2 s after the pack's chat line naming RIFTAL_. The
-// session passes only if that is the capture's one RIFTAL_ line and names RIFTAL_DONE,
-// every sub-chunk was answered and SetLocalPlayerAsInitialized was sent.
+// pass without a join packet, then selects hotbar slot SIGNAL, the pack's start, and ends
+// 2 s after the pack's chat line naming RIFTAL_. The session passes only if that is the
+// capture's one RIFTAL_ line, names RIFTAL_DONE and came after the start, every sub-chunk
+// was answered and SetLocalPlayerAsInitialized was sent.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -35,6 +36,8 @@ const RADIUS = 6;
 const QUIET = 5000;
 // The overworld's sub-chunks, y -4 to 19.
 const SUB_CHUNKS = 24;
+// The hotbar slot blocks-pack's main.js waits for a player to select before it sets a block.
+const SIGNAL = 8;
 
 function varint(n) {
 	const out = [];
@@ -153,6 +156,7 @@ function sessionKey(token, privateKey) {
 function blocksProblems(records, ids, blocks) {
 	const kinds = records.filter((r) => r.id === ids.TextPacket).map((r) => [...new Set(r.packet.toString('latin1').match(/RIFTAL_[A-Z_]*/g) || [])]).filter((k) => k.length);
 	const out = [];
+	if (blocks.early) out.push('blocks-pack sent a RIFTAL_ chat line before the tracer\'s start signal');
 	if (kinds.length > 1 || (kinds[0] || []).length > 1) out.push(`${kinds.flat().length} RIFTAL_ chat lines from blocks-pack, not one`);
 	else if (kinds.length && kinds[0][0] !== 'RIFTAL_DONE') out.push(`blocks-pack ended on ${kinds[0][0]}`);
 	if (blocks.pending > 0) out.push(`${blocks.pending} sub-chunks unanswered`);
@@ -183,6 +187,11 @@ function subChunkRequest(ids, chunk) {
 // flag, the dimension and the base position.
 const subChunkCount = (p) => readVarint(p, readVarint(p, 1)[1] + 12)[0];
 
+// A MobEquipmentPacket selecting hotbar slot SIGNAL in window 0, the inventory, with the
+// air that slot holds: as packages/bedrock-protocol's putItemStackWrapper lays it out, an
+// ID, a count, a meta, no stack ID, a block runtime ID and extra data, all 0 or empty.
+const signalPacket = (ids, runtime) => Buffer.concat([varint(ids.MobEquipmentPacket), varint(runtime), Buffer.alloc(8), Buffer.from([SIGNAL, SIGNAL, 0])]);
+
 function parseArgs(args) {
 	const { values: v } = util.parseArgs({ args, strict: true, options: { 'protocol-info': { type: 'string' }, out: { type: 'string' }, port: { type: 'string', default: '19132' }, deadline: { type: 'string', default: '90' }, transport: { type: 'string', default: 'nethernet' }, blocks: { type: 'boolean', default: false } } });
 	if (!v['protocol-info'] || !v.out) throw new Error('--protocol-info and --out are required');
@@ -200,7 +209,7 @@ function trace(a, log, transport) {
 	const state = { compressed: false, cipher: null };
 	const records = [];
 	const wanted = () => WANTED.every((n) => records.some((r) => r.id === ids[n]));
-	const blocks = { pending: 0, spawned: false, initialised: false, done: false, quiet: null, runtime: 0 };
+	const blocks = { pending: 0, spawned: false, initialised: false, signalled: false, early: false, done: false, quiet: null, runtime: 0 };
 	// Every packet that can change whether --blocks is ready to say it is initialised.
 	const join = new Set([ids.LevelChunkPacket, ids.SubChunkPacket, ids.PlayStatusPacket, ...WANTED.map((n) => ids[n])]);
 	const link = transport || (a.transport === 'raknet' ? raknet.transport(a.port) : nethernet.transport({ port: a.port, info, keys, log }));
@@ -227,6 +236,7 @@ function trace(a, log, transport) {
 			records.push({ id, packet });
 			const payload = packet.subarray(readVarint(packet, 0)[1]);
 			if (id === ids.PlayStatusPacket && payload.readUInt32BE(0) === 3) blocks.spawned = true;
+			if (a.blocks && id === ids.TextPacket && packet.includes('RIFTAL_') && !blocks.signalled) blocks.early = true;
 			if (id === ids.NetworkSettingsPacket) {
 				state.compressed = true;
 				game(loginPacket(ids, info, keys, a.port));
@@ -264,6 +274,8 @@ function trace(a, log, transport) {
 					if (!blocks.spawned || blocks.pending > 0 || !wanted()) return;
 					blocks.initialised = true;
 					game(Buffer.concat([varint(ids.SetLocalPlayerAsInitializedPacket), varint(blocks.runtime)]));
+					blocks.signalled = true;
+					game(signalPacket(ids, blocks.runtime));
 				}, a.quiet || QUIET);
 			}
 		};
@@ -275,4 +287,4 @@ function trace(a, log, transport) {
 
 if (require.main === module) trace(parseArgs(process.argv.slice(2)), (s) => process.stdout.write(`${s}\n`)).then((code) => { process.exitCode = code; });
 
-module.exports = { WANTED, varint, readVarint, Cipher, encodeBatch, decodeBatch, makeKeys, jwt, loginPacket, sessionKey, encodeCapture, blocksProblems, subChunkRequest, subChunkCount, parseArgs, trace };
+module.exports = { WANTED, SIGNAL, varint, readVarint, Cipher, encodeBatch, decodeBatch, makeKeys, jwt, loginPacket, sessionKey, encodeCapture, blocksProblems, subChunkRequest, subChunkCount, signalPacket, parseArgs, trace };

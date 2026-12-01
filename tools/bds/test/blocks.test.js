@@ -7,6 +7,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const fx = require('../../test-support/fixtures');
 const record = require('../record');
+const tracer = require('../tracer');
 
 const PACK = path.join(__dirname, '..', 'blocks-pack');
 const RUN = fs.readFileSync(path.join(__dirname, '..', 'blocks-run.sh'), 'utf8');
@@ -59,6 +60,74 @@ test('the pack sends its one chat line only through end, which sends at most onc
 	const end = MAIN.slice(MAIN.indexOf('const end = (kind) => {'), MAIN.indexOf('};', MAIN.indexOf('const end = (kind) => {')));
 	assert.match(end, /if \(said\) return;\n\t\tsaid = true;\n\t\tworld\.sendMessage\(kind\);/);
 	assert.deepEqual([...MAIN.matchAll(/end\('(RIFTAL_[A-Z]+)'\)/g)].map((x) => x[1]).sort(), ['RIFTAL_DONE', 'RIFTAL_ERROR']);
+});
+
+// main.js against a stand-in for @minecraft/server: a level holding a saved structure of
+// one fixture block, players the test lists, events the test fires and ticks it drives.
+let runs = 0;
+async function packRun(source) {
+	const [placed, said, intervals, events, players] = [[], [], new Map(), {}, []];
+	const air = { type: { id: 'minecraft:air' }, getAllStates: () => ({}) };
+	const stone = { type: { id: 'fixture:stone' }, getAllStates: () => ({}) };
+	let next = 0;
+	const n = ++runs;
+	globalThis[`riftalPack${n}`] = {
+		console: { log: () => {} },
+		system: {
+			runJob: (gen) => { for (const _ of gen); },
+			waitTicks: async () => {},
+			runInterval: (fn) => { intervals.set(++next, fn); return next; },
+			clearRun: (id) => intervals.delete(id),
+		},
+		world: {
+			afterEvents: new Proxy({}, { get: (_, name) => ({ subscribe: (fn) => { events[name] = fn; } }) }),
+			getAllPlayers: () => players,
+			getDimension: () => ({ getBlock: (at) => ({ permutation: air, setPermutation: (p) => placed.push([at, p.type.id]) }) }),
+			structureManager: { get: () => ({ size: { x: 1, y: 1, z: 1 }, getBlockPermutation: () => stone }) },
+			sendMessage: (m) => said.push(m),
+		},
+	};
+	const url = (s) => `data:text/javascript;base64,${Buffer.from(s).toString('base64')}`;
+	const server = url(`const f = globalThis.riftalPack${n}; export const { system, world } = f; export const [BlockPermutation, BlockStates, BlockTypes, StructureSaveMode] = [{}, {}, {}, {}];`);
+	const perms = url(fs.readFileSync(path.join(PACK, 'scripts', 'permutations.js'), 'utf8'));
+	const main = source.replace("from '@minecraft/server'", `from '${server}'`).replace("from './permutations.js'", `from '${perms}'`);
+	await import(url(`const console = globalThis.riftalPack${n}.console;\n${main}`));
+	events.worldLoad();
+	const tick = async () => {
+		for (const fn of [...intervals.values()]) fn();
+		await new Promise((r) => setImmediate(r));
+	};
+	return { placed, said, intervals, events, players, tick };
+}
+
+// What the pack has set and said once a player has spawned and selected every hotbar slot
+// but SIGNAL, then once that player selects SIGNAL.
+async function packStart(source) {
+	const p = await packRun(source);
+	const player = { selectedSlotIndex: 0 };
+	p.players.push(player);
+	if (p.events.playerSpawn) p.events.playerSpawn({ player, initialSpawn: true });
+	for (let slot = 0; slot < 9; slot++) {
+		if (slot === tracer.SIGNAL) continue;
+		player.selectedSlotIndex = slot;
+		await p.tick();
+	}
+	const before = { placed: p.placed.length, said: [...p.said] };
+	player.selectedSlotIndex = tracer.SIGNAL;
+	await p.tick();
+	await p.tick();
+	return { before, after: { placed: p.placed.map(([, id]) => id), said: p.said }, waiting: p.intervals.size };
+}
+
+test('the pack sets nothing when a player spawns, and starts once a player selects the tracer\'s SIGNAL slot', async () => {
+	assert.deepEqual(await packStart(MAIN), { before: { placed: 0, said: [] }, after: { placed: ['fixture:stone'], said: ['RIFTAL_DONE'] }, waiting: 0 });
+	assert.equal(MAIN.match(/^const SIGNAL = (\d+);$/m)[1], String(tracer.SIGNAL));
+});
+
+test('the same check fails the pack\'s start on playerSpawn', async () => {
+	const old = MAIN.replace(/\telse \{\n[\s\S]*?\n\t\}\n\}\);\n$/, "\telse world.afterEvents.playerSpawn.subscribe(({ initialSpawn }) => initialSpawn && place(dim, structure).then(() => end('RIFTAL_DONE'), fail));\n});\n");
+	assert.notEqual(old, MAIN);
+	assert.deepEqual((await packStart(old)).before, { placed: 1, said: ['RIFTAL_DONE'] });
 });
 
 test('the pack\'s run has no network, no port, limits, a smoke name and read-only inputs', () => {

@@ -2,8 +2,7 @@
 
 // Reads what BDS saved of a level: the live keys of its LevelDB directory, any NBT value
 // stored there, such as a structure template with its block palette, and its sub-chunks
-// with each block's palette entry, little-endian NBT as BDS writes it. The same storage
-// reader takes a sub-chunk BDS sent, whose palette holds network IDs.
+// with each block's palette entry, little-endian NBT as BDS writes it.
 
 const fs = require('fs');
 const path = require('path');
@@ -153,41 +152,11 @@ function get(c, ...keys) {
 	return c;
 }
 
-const zigzag = (buf, at) => {
-	const [u, next] = uvarint(buf, at);
-	return [u % 2 ? -(u + 1) / 2 : u / 2, next];
-};
-
-// On disk the palette is a little-endian count and NBT; sent, a zigzag count and IDs. A
-// storage of one entry has 0 bits per block, no words and, on disk, no count.
-const PALETTES = {
-	disk: (buf, at, bits) => {
-		const n = bits ? slice(buf, at, 4).readInt32LE(0) : 1;
-		at += bits ? 4 : 0;
-		const out = [];
-		for (let i = 0; i < n; i++) {
-			const [c, next] = nbt(buf, at);
-			out.push(c);
-			at = next;
-		}
-		return [out, at];
-	},
-	network: (buf, at, bits) => {
-		let n = 1;
-		if (bits) [n, at] = zigzag(buf, at);
-		const out = [];
-		for (let i = 0; i < n; i++) {
-			const [id, next] = zigzag(buf, at);
-			out.push(id);
-			at = next;
-		}
-		return [out, at];
-	},
-};
-
 // A sub-chunk, versions 8 and 9: its storages, one per layer, each as 4096 palette entries
-// by index (x << 8) | (z << 4) | y. A storage's header byte holds its bits per block.
-function storages(buf, palette) {
+// by index (x << 8) | (z << 4) | y. A storage's header byte holds its bits per block, and
+// its palette is a little-endian count and NBT. A storage of one entry has 0 bits per
+// block, no words and no count.
+function storages(buf) {
 	const v = buf[0];
 	if (v !== 8 && v !== 9) fail(`sub-chunk version ${v}`);
 	const out = [];
@@ -196,8 +165,14 @@ function storages(buf, palette) {
 		const per = bits ? Math.floor(32 / bits) : 1;
 		const words = bits ? slice(buf, at, 4 * Math.ceil(4096 / per)) : null;
 		at += bits ? words.length : 0;
-		let entries;
-		[entries, at] = PALETTES[palette](buf, at, bits);
+		const n = bits ? slice(buf, at, 4).readInt32LE(0) : 1;
+		at += bits ? 4 : 0;
+		const entries = [];
+		for (let i = 0; i < n; i++) {
+			const [c, next] = nbt(buf, at);
+			entries.push(c);
+			at = next;
+		}
 		out.push(Array.from({ length: 4096 }, (_, i) => {
 			const e = bits ? (words.readUInt32LE(4 * Math.floor(i / per)) >>> ((i % per) * bits)) & ((1 << bits) - 1) : 0;
 			return e < entries.length ? entries[e] : fail(`palette entry ${e} of ${entries.length}`);
@@ -211,9 +186,9 @@ function subChunks(db) {
 	const out = new Map();
 	for (const [k, v] of db) {
 		const b = Buffer.from(k, 'latin1');
-		if (b.length === 10 && b[8] === 0x2f) out.set(`${b.readInt32LE(0)},${b.readInt8(9)},${b.readInt32LE(4)}`, storages(v, 'disk'));
+		if (b.length === 10 && b[8] === 0x2f) out.set(`${b.readInt32LE(0)},${b.readInt8(9)},${b.readInt32LE(4)}`, storages(v));
 	}
 	return out;
 }
 
-module.exports = { read, nbt, get, storages, subChunks };
+module.exports = { read, nbt, get, subChunks };

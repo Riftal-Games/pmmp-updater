@@ -1,0 +1,204 @@
+#!/usr/bin/env node
+'use strict';
+
+// The block upgrade schema of a version run, under the steward's ruling on #10,
+// issuecomment-6868986975 section 1. Its BDS output is a blocks session (run.sh with blocks)
+// of the new build on the level the old build's blocks-run.sh saved: BDS upgrades that level
+// as it loads it, and blocks-pack logs as RIFTAL_PLACED what it reads at each position of
+// riftal:blocks and its leftover row. Each position pairs the old level's state with the new
+// build's reading. A position not read, a state read two ways, or one read as a state the
+// new build's own palette lacks, or as minecraft:unknown, is a MISMATCH, as is a schema that
+// does not give back every pair. maxVersion is the new palette's highest version. The schema
+// is written only on a MATCH, beside block-upgrade-report.txt.
+//
+// Usage: node tools/bds/blocks-upgrade.js --old <dir> --new <dir> --session <dir> [--out <json>]
+//   --old and --new are record.js --blocks outputs; --session holds the session's placed.log.
+
+const fs = require('fs');
+const path = require('path');
+const util = require('util');
+const leveldb = require('./leveldb');
+const samples = require('./samples');
+const pkg = require('../lib/packages');
+
+const STRUCTURE = 'riftal:blocks';
+// blocks-pack's LEFTOVER, the first block of its row.
+const LEFTOVER = { x: 16, y: 260, z: -48 };
+const [OLD, NEW] = ['1.26.60.6', /^1\.26\.70\.\d+$/];
+const [AIR, UNKNOWN] = ['minecraft:air', 'minecraft:unknown'];
+const TYPES = { 1: 'b', 3: 'i', 8: 's' };
+const TAGS = { b: 'byte', i: 'int', s: 'string' };
+
+const fail = (m) => { throw new Error(`blocks-upgrade: ${m}`); };
+const buildOf = (dir) => path.basename(path.resolve(dir));
+const key = samples.stateKey;
+const pos = (where, { x, y, z }) => `${where} ${x},${y},${z}`;
+const byName = ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0);
+const field = (c, k) => c.find((x) => x[0] === k)?.[2] ?? fail(`a state has no ${k}`);
+
+function parseArgs(args) {
+	const s = { type: 'string' };
+	const { values: v } = util.parseArgs({ args, strict: true, options: { old: s, new: s, session: s, out: s } });
+	if (!v.old || !v.new || !v.session) fail('give --old, --new and --session');
+	if (buildOf(v.old) !== OLD) fail(`--old is ${buildOf(v.old)}, not ${OLD}, the build our file was made from`);
+	if (!NEW.test(buildOf(v.new))) fail(`--new is ${buildOf(v.new)}, not 1.26.70.<n>`);
+	const out = path.resolve(v.out || path.join(v.session, 'block-upgrade-schema.json'));
+	// A schema reaches packages/ only by a version run's own commit, and preview data never
+	// merges, so the tool never writes in this repository.
+	const rel = path.relative(pkg.REPO, out);
+	if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) fail(`--out ${out} is inside this repository`);
+	return { ...v, out };
+}
+
+const state = (c) => {
+	const name = field(c, 'name');
+	return { name, states: field(c, 'states').map(([k, t, v]) => [k, TYPES[t] || fail(`${name} state ${k} has tag type ${t}`), v]) };
+};
+
+// blocks-pack names a permutation by its type ID and getAllStates() as JSON, where a byte
+// state is a bool.
+function packState(s) {
+	const at = s.indexOf('{');
+	if (at < 1) fail(`${s} is not a key blocks-pack logs`);
+	const states = Object.entries(JSON.parse(s.slice(at))).map(([k, v]) => (typeof v === 'boolean' ? [k, 'b', Number(v)] : [k, typeof v === 'number' ? 'i' : 's', v]));
+	return { name: s.slice(0, at), states };
+}
+
+// A saved level as position to compound: each block of riftal:blocks by its index, x then
+// y then z with z fastest, and the leftover row up to its first air.
+function level(db) {
+	const keys = [...db.keys()].filter((k) => k.startsWith('structuretemplate_') && k.endsWith(STRUCTURE));
+	if (keys.length !== 1) fail(`the level holds ${keys.length} templates named ${STRUCTURE}, not one`);
+	const root = leveldb.nbt(db.get(keys[0]), 0)[0];
+	const [, [, sy, sz]] = leveldb.get(root, 'size');
+	const [, list] = leveldb.get(root, 'structure', 'palette', 'default', 'block_palette');
+	const [, [[, indices]]] = leveldb.get(root, 'structure', 'block_indices');
+	const out = new Map();
+	indices.forEach((n, i) => {
+		if (n >= list.length) fail(`block ${i} of ${STRUCTURE} names palette entry ${n} of ${list.length}`);
+		if (n >= 0) out.set(pos('structure', { x: Math.floor(i / (sy * sz)), y: Math.floor(i / sz) % sy, z: i % sz }), list[n]);
+	});
+	const { x, y, z } = LEFTOVER;
+	const [row] = leveldb.subChunks(db).get(`${x >> 4},${y >> 4},${z >> 4}`) || [];
+	for (let j = 0; row && j < 16 - (x & 15); j++) {
+		const c = row[(((x + j) & 15) << 8) | ((z & 15) << 4) | (y & 15)];
+		if (field(c, 'name') === AIR) break;
+		out.set(pos('level', { x: x + j, y, z }), c);
+	}
+	return out;
+}
+
+function session(file) {
+	const [read, errors] = [new Map(), []];
+	for (const l of fs.readFileSync(file, 'utf8').split('\n')) {
+		if (l.includes('RIFTAL_ERROR')) errors.push(`the session logged ${l.slice(l.indexOf('RIFTAL_ERROR')).trimEnd()}`);
+		const m = /RIFTAL_PLACED (\{.*\})\s*$/.exec(l);
+		if (!m) continue;
+		const p = JSON.parse(m[1]);
+		const where = p.structure ? pos('structure', p.structure) : p.level ? pos('level', p.level) : fail(`a RIFTAL_PLACED line names no source: ${m[1]}`);
+		if (read.has(where) && key(read.get(where)) !== key(packState(p.key))) errors.push(`${where} was read as ${key(read.get(where))} and as ${p.key}`);
+		read.set(where, packState(p.key));
+	}
+	return { read, errors };
+}
+
+const tag = ([, t, v]) => ({ [TAGS[t]]: v });
+const props = (states) => (states.length ? Object.fromEntries([...states].sort(byName).map((s) => [s[0], tag(s)])) : null);
+const canon = (name, states) => `${name}${JSON.stringify(Object.entries(states || {}).sort(byName))}`;
+
+// pmmp's BlockStateUpgrader on one state, for the parts derive() writes: a remapped state
+// whose oldState it holds wins, otherwise properties are added, removed and the name
+// renamed, each keyed by the old name.
+function apply(schema, s) {
+	const own = props(s.states) || {};
+	const same = (k, v) => JSON.stringify(own[k]) === JSON.stringify(v);
+	for (const r of schema.remappedStates?.[s.name] || []) {
+		if (Object.entries(r.oldState || {}).every(([k, v]) => same(k, v))) return canon(r.newName, r.newState);
+	}
+	const states = { ...own };
+	for (const [k, v] of Object.entries(schema.addedProperties?.[s.name] || {})) if (!Object.hasOwn(states, k)) states[k] = v;
+	for (const k of schema.removedProperties?.[s.name] || []) delete states[k];
+	return canon(schema.renamedIds?.[s.name] ?? s.name, states);
+}
+
+// Per old block with any state BDS changed: a rename to its one new name, the properties
+// every new state gains and those every new state lost, if those give every pair. Otherwise
+// each of its states is remapped whole, those with more properties first, so a state's own
+// entry is the first whose oldState it holds.
+function derive(pairs, version) {
+	const out = { renamedIds: {}, addedProperties: {}, removedProperties: {}, remappedStates: {}, how: {} };
+	const blocks = new Map();
+	for (const p of pairs) (blocks.get(p.old.name) || blocks.set(p.old.name, []).get(p.old.name)).push(p);
+	for (const [name, ps] of [...blocks].sort(byName)) {
+		if (ps.every((p) => key(p.old) === key(p.now))) continue;
+		const names = new Set(ps.map((p) => p.now.name));
+		const keys = (side) => new Set(ps.flatMap((p) => p[side].states.map(([k]) => k)));
+		const [was, now] = [keys('old'), keys('now')];
+		const t = { renamedIds: {}, addedProperties: {}, removedProperties: {} };
+		if (names.size === 1 && !names.has(name)) t.renamedIds[name] = [...names][0];
+		const added = [...now].filter((k) => !was.has(k)).map((k) => ps.map((p) => p.now.states.find((s) => s[0] === k)).find(Boolean));
+		if (added.length) t.addedProperties[name] = props(added);
+		const removed = [...was].filter((k) => !now.has(k)).sort();
+		if (removed.length) t.removedProperties[name] = removed;
+		if (ps.every((p) => apply(t, p.old) === canon(p.now.name, props(p.now.states)))) {
+			for (const k of Object.keys(t)) Object.assign(out[k], t[k]);
+			out.how[name] = [t.renamedIds[name] && `renamed to ${t.renamedIds[name]}`, added.length && `added ${Object.keys(t.addedProperties[name]).join(', ')}`, removed.length && `removed ${removed.join(', ')}`].filter(Boolean).join('; ');
+		} else {
+			out.remappedStates[name] = [...ps].sort((a, b) => b.old.states.length - a.old.states.length).map((p) => ({ oldState: props(p.old.states), newName: p.now.name, newState: props(p.now.states) }));
+			out.how[name] = `${ps.length} states remapped whole`;
+		}
+	}
+	const schema = { maxVersionMajor: version >>> 24, maxVersionMinor: (version >> 16) & 0xff, maxVersionPatch: (version >> 8) & 0xff, maxVersionRevision: version & 0xff };
+	for (const k of ['renamedIds', 'addedProperties', 'removedProperties', 'remappedStates']) if (Object.keys(out[k]).length) schema[k] = out[k];
+	return { schema, how: out.how };
+}
+
+function check(old, read, palette) {
+	const [pairs, problems] = [new Map(), []];
+	const have = new Set([...palette.values()].map((c) => key(state(c))));
+	for (const [where, c] of old) {
+		const [s, now] = [state(c), read.get(where)];
+		if (!now) problems.push(`${key(s)} at ${where} was not read, so BDS is not shown to upgrade it`);
+		else if (pairs.has(key(s)) && key(pairs.get(key(s)).now) !== key(now)) problems.push(`${key(s)} was read as ${key(pairs.get(key(s)).now)} and as ${key(now)}`);
+		else if (!have.has(key(now)) || (now.name === UNKNOWN && s.name !== UNKNOWN)) problems.push(`${key(s)} at ${where} was read as ${key(now)}, which the new build's palette does not hold as a block`);
+		else pairs.set(key(s), { old: s, now });
+	}
+	for (const where of read.keys()) if (!old.has(where)) problems.push(`${where} was read, and the old level holds nothing there`);
+	return { pairs: [...pairs.values()], problems };
+}
+
+function main(argv, log = (s) => process.stdout.write(`${s}\n`)) {
+	const a = parseArgs(argv);
+	const [old, palette] = [a.old, a.new].map((d) => level(leveldb.read(path.join(d, 'level', 'db'))));
+	const { read, errors } = session(path.join(a.session, 'placed.log'));
+	const { pairs, problems } = check(old, read, palette);
+	const version = [...palette.values()].reduce((m, c) => Math.max(m, field(c, 'version')), 0);
+	const { schema, how } = derive(pairs, version);
+	for (const p of pairs) if (apply(schema, p.old) !== canon(p.now.name, props(p.now.states))) problems.push(`${key(p.old)} upgrades by the schema to ${apply(schema, p.old)}, and BDS read ${key(p.now)}`);
+	const match = !errors.length && !problems.length;
+	fs.rmSync(a.out, { force: true });
+	if (match) fs.writeFileSync(a.out, `${JSON.stringify(schema, null, 4)}\n`);
+	const failed = [...errors, ...problems];
+	const text = [
+		`BDS ${buildOf(a.new)} upgrading BDS ${OLD}'s level, read in ${path.resolve(a.session)}: ${pairs.length} of ${new Set([...old.values()].map((c) => key(state(c)))).size} states paired, version ${schema.maxVersionMajor}.${schema.maxVersionMinor}.${schema.maxVersionPatch}.${schema.maxVersionRevision}`,
+		failed.length ? `run: MISMATCH (${failed.length})` : 'run: holds',
+		...failed.map((s) => `  ${s}`),
+		`by block (${Object.keys(how).length}):`,
+		...Object.entries(how).map(([n, h]) => `  ${n}: ${h}`),
+		match ? `MATCH, written to ${a.out}` : 'MISMATCH, nothing written',
+	].join('\n');
+	fs.writeFileSync(path.join(path.dirname(a.out), 'block-upgrade-report.txt'), `${text}\n`);
+	log(text);
+	return match ? 0 : 1;
+}
+
+if (require.main === module) {
+	try {
+		process.exitCode = main(process.argv.slice(2));
+	} catch (e) {
+		process.stderr.write(`bds blocks-upgrade: ${e.message}\n`);
+		process.exitCode = 2;
+	}
+}
+
+module.exports = { parseArgs, packState, level, session, apply, derive, check, main };

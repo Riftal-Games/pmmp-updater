@@ -14,7 +14,6 @@ const varint = (n) => {
 };
 const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
 const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
-const zigzag = (n) => varint(n < 0 ? -2 * n - 1 : 2 * n);
 
 const leStr = (s) => { const b = Buffer.from(s); return Buffer.concat([Buffer.from([b.length & 0xff, b.length >> 8]), b]); };
 const leInt = (t, v) => { const b = Buffer.alloc({ 1: 1, 2: 2, 3: 4, 4: 8, 5: 4, 6: 8 }[t]); b[{ 1: 'writeInt8', 2: 'writeInt16LE', 3: 'writeInt32LE', 4: 'writeBigInt64LE', 5: 'writeFloatLE', 6: 'writeDoubleLE' }[t]](v); return b; };
@@ -137,12 +136,12 @@ test('a stored template reads with every tag type kept, and get walks it to its 
 	assert.throws(() => leveldb.nbt(Buffer.from([9, 0, 0]), 0), /not a compound/);
 });
 
-test('a sent sub-chunk gives each block its network ID from a zigzag palette, and a bad version or palette index fails', () => {
+test('a saved sub-chunk of version 8 reads, and a bad version or palette index fails', () => {
+	const key = Buffer.concat([u32(0), u32(0), Buffer.from([0x2f, 0])]).toString('latin1');
 	const ids = Array.from({ length: 4096 }, (_, i) => i % 2);
-	const sent = Buffer.concat([Buffer.from([8, 2, (1 << 1) | 1]), packed(1, ids), zigzag(2), zigzag(0), zigzag(23959), Buffer.from([1]), zigzag(-7)]);
-	const [l0, l1] = leveldb.storages(sent, 'network');
-	assert.deepEqual([l0[0], l0[1], l0[4095], l1[9]], [0, 23959, 23959, -7]);
-	assert.throws(() => leveldb.storages(Buffer.from([7, 0]), 'network'), /sub-chunk version 7/);
-	const short = Buffer.concat([Buffer.from([8, 1, (1 << 1) | 1]), packed(1, ids), zigzag(1), zigzag(4)]);
-	assert.throws(() => leveldb.storages(short, 'network'), /palette entry 1 of 1/);
+	const sub = (n) => Buffer.concat([Buffer.from([8, 1, 1 << 1]), packed(1, ids), u32(n), ...[state('fixture:a', []), state('fixture:b', [])].slice(0, n).map(leRoot)]);
+	const [l0] = leveldb.subChunks(new Map([[key, sub(2)]])).get('0,0,0');
+	assert.deepEqual([l0[0], l0[1], l0[4095]], [state('fixture:a', []), state('fixture:b', []), state('fixture:b', [])]);
+	assert.throws(() => leveldb.subChunks(new Map([[key, Buffer.from([7, 0])]])), /sub-chunk version 7/);
+	assert.throws(() => leveldb.subChunks(new Map([[key, sub(1)]])), /palette entry 1 of 1/);
 });

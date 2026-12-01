@@ -11,10 +11,9 @@ import { permutations, position, slot } from './permutations.js';
 // before then, and a block set before the client holds its sub-chunk reaches it in the
 // chunk, not as a block update. It then sets each of them on its own at slot(n), in chunks
 // the client holds, logging each as RIFTAL_PLACED for the block update BDS sends of it. Air
-// is set last, over slot 0,
-// since setting it in air changes nothing. One chat line, RIFTAL_DONE or RIFTAL_ERROR,
-// then ends the session. Its RIFTAL_ log lines go to bds.log, which run.sh copies to
-// /out/placed.log and never prints.
+// is set last, over slot 0, since setting it in air changes nothing. One chat line,
+// RIFTAL_DONE or RIFTAL_ERROR, then ends the session. Its RIFTAL_ log lines go to bds.log,
+// which run.sh copies to /out/placed.log and never prints.
 const NAME = 'riftal:blocks';
 const LEFTOVER = { x: 16, y: 260, z: -48 };
 // tools/bds/tracer.js's SIGNAL.

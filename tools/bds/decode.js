@@ -225,12 +225,25 @@ function render(r, header, d) {
 	return [...lines, r.match ? 'MATCH' : 'MISMATCH'].join('\n');
 }
 
+// The image's php.ini sets display_errors=1, which the CLI prints to stdout, where the JSON
+// goes. So PHP's errors go to stderr, once, and a throwable's frames name no argument value.
+const PHP_INI = ['display_errors=stderr', 'log_errors=0', 'zend.exception_ignore_args=1'];
+
 function dockerArgs(capture, image) {
 	return [
 		'run', '--rm', '--init', '--name', `riftal_smoke_bds_decode_${process.pid}`, '--network', 'none', '-m', '1g', '--cpus', '1', '--entrypoint', 'php',
 		'-v', `${path.join(pkg.REPO, 'packages', 'bedrock-protocol')}:/protocol:ro`, '-v', `${path.join(__dirname, 'decode.php')}:/tool/decode.php:ro`, '-v', `${path.resolve(capture)}:/capture.bin:ro`,
-		image, '-d', 'memory_limit=1G', '/tool/decode.php', AUTOLOAD, '/protocol', '/capture.bin',
+		image, '-d', 'memory_limit=1G', ...PHP_INI.flatMap((s) => ['-d', s]), '/tool/decode.php', AUTOLOAD, '/protocol', '/capture.bin',
 	];
+}
+
+// The lines of decode.php's stderr that say why it stopped: PHP's own error lines, at most
+// 4, then at most 8 frames of a throwable's trace, each printable ASCII and at most 240
+// characters. Any other line could carry the capture's bytes, so none reaches the log.
+function phpErrors(stderr) {
+	const lines = String(stderr || '').split('\n').map((l) => l.replace(/[^\x20-\x7e]/g, '?').trimEnd().slice(0, 240));
+	const errors = lines.filter((l) => /^(?:PHP )?(?:Fatal error|Recoverable fatal error|Parse error|Warning|Notice|Deprecated): /.test(l));
+	return [...errors.slice(-4), ...lines.filter((l) => /^#\d+ /.test(l)).slice(0, 8)];
 }
 
 function parseArgs(args) {
@@ -244,10 +257,14 @@ function decodeCapture(capture, tag, docker, run = spawnSync) {
 	const id = run(docker, ['image', 'inspect', '--format', '{{.Id}}', tag], { encoding: 'utf8' });
 	if (id.error || id.status !== 0 || !id.stdout.trim()) throw id.error || new Error(`no image ${tag}`);
 	const args = dockerArgs(capture, id.stdout.trim());
-	const r = run('timeout', ['--kill-after=10', '300', docker, ...args], { encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'inherit'] });
+	const r = run('timeout', ['--kill-after=10', '300', docker, ...args], { encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'pipe'] });
 	// A forced timeout can kill the docker CLI while the container runs on.
 	run(docker, ['rm', '-f', args[args.indexOf('--name') + 1]], { stdio: 'ignore' });
-	if (r.error || r.status !== 0) throw r.error || new Error(`decode.php exited ${r.status}`);
+	if (r.error) throw r.error;
+	if (r.status !== 0) {
+		const why = phpErrors(r.stderr);
+		throw new Error(`decode.php exited ${r.status}${why.length ? `:\n  ${why.join('\n  ')}` : ', with no PHP error line on its stderr'}`);
+	}
 	return { image: id.stdout.trim(), text: r.stdout };
 }
 
@@ -270,4 +287,4 @@ if (require.main === module) {
 	try { process.exitCode = main(process.argv.slice(2)); } catch (e) { process.stderr.write(`bds decode: ${e.message}\n`); process.exitCode = 2; }
 }
 
-module.exports = { IMAGE, AUTOLOAD, leStates, fnv1a32, blockHash, resolver, itemJson, metaLookup, ingredientJson, phpJson, sortRecipes, recipes, unmatched, derive, diff, leftOut, compare, dockerArgs, decodeCapture, parseArgs, main };
+module.exports = { IMAGE, AUTOLOAD, leStates, fnv1a32, blockHash, resolver, itemJson, metaLookup, ingredientJson, phpJson, sortRecipes, recipes, unmatched, derive, diff, leftOut, compare, dockerArgs, phpErrors, decodeCapture, parseArgs, main };

@@ -92,6 +92,15 @@ test('the target build gives each kept state its sent ID and the rest our order,
 	assert.match(text, /\nMATCH, written to .*canonical_block_states\.nbt$/);
 });
 
+test('a capture decode.php stops on is refused with PHP\'s reason, and nothing is written', () => {
+	const { args, out } = setup();
+	fs.writeFileSync(out, 'stale');
+	const stderr = 'Fatal error: Uncaught RuntimeException: StartGamePacket decodes 10 of its 12 bytes in /tool/decode.php:99\nStack trace:\n#0 {main}\n';
+	const run = (cmd, a) => (a[0] === 'image' ? { status: 0, stdout: 'sha256:feed\n' } : { status: 255, stdout: '', stderr });
+	assert.throws(() => go(args, run), /^Error: decode\.php exited 255:\n {2}Fatal error: Uncaught RuntimeException: StartGamePacket decodes 10 of its 12 bytes in \/tool\/decode\.php:99\n {2}#0 \{main\}$/);
+	assert.equal(fs.readFileSync(out, 'utf8'), 'stale');
+});
+
 test('two states sent as one ID count as not sent, and a changed block left unsent is a MISMATCH that writes nothing', () => {
 	const { args, out } = setup('1.26.70.22', NEW, { ids: NEW.map((_, i) => (i === 4 ? 3 : i)) });
 	fs.writeFileSync(out, 'stale');

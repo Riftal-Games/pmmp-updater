@@ -7,6 +7,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const fx = require('../../test-support/fixtures');
 const record = require('../record');
+const tracer = require('../tracer');
 
 const PACK = path.join(__dirname, '..', 'blocks-pack');
 const RUN = fs.readFileSync(path.join(__dirname, '..', 'blocks-run.sh'), 'utf8');
@@ -59,6 +60,79 @@ test('the pack sends its one chat line only through end, which sends at most onc
 	const end = MAIN.slice(MAIN.indexOf('const end = (kind) => {'), MAIN.indexOf('};', MAIN.indexOf('const end = (kind) => {')));
 	assert.match(end, /if \(said\) return;\n\t\tsaid = true;\n\t\tworld\.sendMessage\(kind\);/);
 	assert.deepEqual([...MAIN.matchAll(/end\('(RIFTAL_[A-Z]+)'\)/g)].map((x) => x[1]).sort(), ['RIFTAL_DONE', 'RIFTAL_ERROR']);
+});
+
+// main.js against a stand-in for @minecraft/server: a level holding a saved structure of
+// one fixture block, with the events, queued runs and command registry the test drives.
+let runs = 0;
+async function packRun(source) {
+	const [placed, said, queued, events, commands] = [[], [], [], {}, []];
+	const air = { type: { id: 'minecraft:air' }, getAllStates: () => ({}) };
+	const stone = { type: { id: 'fixture:stone' }, getAllStates: () => ({}) };
+	const n = ++runs;
+	globalThis[`riftalPack${n}`] = {
+		console: { log: () => {} },
+		CommandPermissionLevel: { Any: 0, GameDirectors: 1, Admin: 2, Host: 3, Owner: 4 },
+		CustomCommandStatus: { Success: 0, Failure: 1 },
+		system: {
+			beforeEvents: { startup: { subscribe: (fn) => { events.startup = fn; } } },
+			runJob: (gen) => { for (const _ of gen); },
+			waitTicks: async () => {},
+			run: (fn) => queued.push(fn),
+		},
+		world: {
+			afterEvents: new Proxy({}, { get: (_, name) => ({ subscribe: (fn) => { events[name] = fn; } }) }),
+			getDimension: () => ({ getBlock: (at) => ({ permutation: air, setPermutation: (p) => placed.push([at, p.type.id]) }) }),
+			structureManager: { get: () => ({ size: { x: 1, y: 1, z: 1 }, getBlockPermutation: () => stone }) },
+			sendMessage: (m) => said.push(m),
+		},
+	};
+	const url = (s) => `data:text/javascript;base64,${Buffer.from(s).toString('base64')}`;
+	const server = url(`const f = globalThis.riftalPack${n}; export const { CommandPermissionLevel, CustomCommandStatus, system, world } = f; export const [BlockPermutation, BlockStates, BlockTypes, StructureSaveMode] = [{}, {}, {}, {}];`);
+	const perms = url(fs.readFileSync(path.join(PACK, 'scripts', 'permutations.js'), 'utf8'));
+	const main = source.replace("from '@minecraft/server'", `from '${server}'`).replace("from './permutations.js'", `from '${perms}'`);
+	await import(url(`const console = globalThis.riftalPack${n}.console;\n${main}`));
+	events.startup({ customCommandRegistry: { registerCommand: (def, fn) => commands.push([def, fn]) } });
+	const settle = async () => {
+		while (queued.length) queued.shift()();
+		for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+	};
+	return { placed, said, events, commands, settle };
+}
+
+// What the pack has set and said once the client has spawned, then after each of two
+// starts, the command BDS runs for the tracer's CommandRequestPacket.
+async function packStart(source) {
+	const p = await packRun(source);
+	const early = p.commands.map(([, fn]) => fn({}));
+	p.events.worldLoad();
+	if (p.events.playerSpawn) p.events.playerSpawn({ player: {}, initialSpawn: true });
+	await p.settle();
+	const spawned = { placed: p.placed.length, said: [...p.said] };
+	const results = p.commands.map(([, fn]) => [fn({}), fn({})]);
+	await p.settle();
+	return { commands: p.commands.map(([def]) => def), early, spawned, results, placed: p.placed.map(([, id]) => id), said: p.said };
+}
+
+test('the pack sets nothing when the client spawns, and starts on the first run of the tracer\'s START command only', async () => {
+	const r = await packStart(MAIN);
+	assert.deepEqual(r.commands.map(({ name, permissionLevel, cheatsRequired }) => ({ name, permissionLevel, cheatsRequired })), [{ name: tracer.START, permissionLevel: 0, cheatsRequired: false }]);
+	assert.deepEqual(r.early, [{ status: 1 }]);
+	assert.deepEqual(r.spawned, { placed: 0, said: [] });
+	assert.deepEqual(r.results, [[{ status: 0 }, { status: 1 }]]);
+	assert.deepEqual([r.placed, r.said], [['fixture:stone'], ['RIFTAL_DONE']]);
+	assert.equal(MAIN.match(/^const START = '([^']+)';$/m)[1], tracer.START);
+});
+
+test('the same check fails the pack\'s start on playerSpawn', async () => {
+	const old = MAIN.replace("\telse start = () => place(dim, structure).then(() => end('RIFTAL_DONE'), fail);\n", "\telse world.afterEvents.playerSpawn.subscribe(({ initialSpawn }) => initialSpawn && place(dim, structure).then(() => end('RIFTAL_DONE'), fail));\n");
+	assert.notEqual(old, MAIN);
+	assert.deepEqual((await packStart(old)).spawned, { placed: 1, said: ['RIFTAL_DONE'] });
+});
+
+test('the pack\'s @minecraft/server is 2.1.0, the first stable version with CustomCommandRegistry', () => {
+	const m = JSON.parse(fs.readFileSync(path.join(PACK, 'manifest.json'), 'utf8'));
+	assert.deepEqual(m.dependencies, [{ module_name: '@minecraft/server', version: '2.1.0' }]);
 });
 
 test('the pack\'s run has no network, no port, limits, a smoke name and read-only inputs', () => {

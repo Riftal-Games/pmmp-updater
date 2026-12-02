@@ -8,5 +8,5 @@
 		"min_engine_version": [1, 21, 90]
 	},
 	"modules": [{ "type": "script", "language": "javascript", "uuid": "9eb8e893-d712-4249-aa6c-6fd53d9f8437", "version": [1, 0, 0], "entry": "scripts/main.js" }],
-	"dependencies": [{ "module_name": "@minecraft/server", "version": "2.0.0" }]
+	"dependencies": [{ "module_name": "@minecraft/server", "version": "2.1.0" }]
 }

@@ -16,11 +16,17 @@
 // MATCH, beside blocks-report.txt. Without --dump, decode.php runs on the target's
 // capture.bin, so run it where docker is local, as inspect.js says.
 //
+// The control's capture is protocol 2225 and decodes with the 2225 package we ship, read
+// from a pinned main commit, under the steward's ruling on #78, issuecomment-7331072244:
+// this repository's own package may lay out the version in progress, and hard rule 2 gives
+// a package one layout only.
+//
 // Usage: node tools/bds/blocks-compare.js --new <dir> --old <dir> [--control] [--base <nbt>]
 //   [--out <nbt>] [--dump <json>] [--image <image>] [--docker <command>]
 
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const util = require('util');
 const { spawnSync } = require('child_process');
@@ -35,8 +41,41 @@ const STRUCTURE = 'riftal:blocks';
 // The builds the ruling names: our file's own, the control's, and the target's.
 const [OLD, CONTROL, TARGET] = ['1.26.60.6', '1.26.63.1', /^1\.26\.70\.\d+$/];
 
+// A main commit whose packages/bedrock-protocol is protocol 2225, the layout 1.26.63.1 sends.
+const SHIPPED = { sha: 'b52e3f95f92e478c87b04a03c2ce5bcabb5d2c62', protocol: 2225 };
+
 const fail = (m) => { throw new Error(`blocks-compare: ${m}`); };
 const buildOf = (dir) => path.basename(path.resolve(dir));
+
+// SHIPPED's packages/bedrock-protocol, written under into by git archive, so nothing in the
+// checkout changes. The job's checkout is shallow, so a pin it lacks is fetched from origin.
+function exportShipped(into, run) {
+	const ok = (r) => !r.error && r.status === 0;
+	const git = (...args) => run('git', ['-C', pkg.REPO, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+	if (!ok(git('cat-file', '-e', `${SHIPPED.sha}^{commit}`)) && !ok(git('fetch', '--no-tags', '--depth=1', 'origin', SHIPPED.sha))) fail(`main commit ${SHIPPED.sha} is not in this clone and origin did not give it, so the control has no 2225 package to decode with`);
+	const tar = path.join(into, 'bedrock-protocol.tar');
+	if (!ok(git('archive', '--format=tar', '-o', tar, SHIPPED.sha, 'packages/bedrock-protocol'))) fail(`git archive of packages/bedrock-protocol at ${SHIPPED.sha} failed`);
+	if (!ok(run('tar', ['-xf', path.basename(tar)], { cwd: into, stdio: 'ignore', timeout: 120000 }))) fail(`${tar} did not unpack`);
+	const dir = path.join(into, 'packages', 'bedrock-protocol');
+	const { protocol } = pkg.readProtocolInfo(path.join(dir, 'src'));
+	if (protocol !== SHIPPED.protocol) fail(`packages/bedrock-protocol at ${SHIPPED.sha} is protocol ${protocol}, not ${SHIPPED.protocol}`);
+	return dir;
+}
+
+// The control's capture decoded with SHIPPED's package, and a target's with ours. In the job
+// the export goes under RUNNER_TEMP, beside the capture, where the same docker daemon mounts
+// it, and no outcome of the decode leaves it behind.
+function decodeTarget(a, run) {
+	if (!a.control) return decode.decodeCapture(path.join(a.new, 'capture.bin'), a.image, a.docker, run);
+	const into = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'riftal-shipped-protocol-'));
+	try {
+		// mkdtemp makes it 0700, and the image's PHP may run as another user.
+		fs.chmodSync(into, 0o755);
+		return { ...decode.decodeCapture(path.join(a.new, 'capture.bin'), a.image, a.docker, run, exportShipped(into, run)), shipped: SHIPPED.sha };
+	} finally {
+		fs.rmSync(into, { recursive: true, force: true });
+	}
+}
 
 function parseArgs(args) {
 	const options = { new: {}, old: {}, base: { default: BASE }, out: {}, dump: {}, image: { default: decode.IMAGE }, docker: { default: 'docker' } };
@@ -135,7 +174,7 @@ function sent(dir, dump, now, problems, notKept) {
 
 function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync) {
 	const a = parseArgs(argv);
-	const decoded = a.dump ? { text: fs.readFileSync(a.dump, 'utf8') } : decode.decodeCapture(path.join(a.new, 'capture.bin'), a.image, a.docker, run);
+	const decoded = a.dump ? { text: fs.readFileSync(a.dump, 'utf8') } : decodeTarget(a, run);
 	const dump = JSON.parse(decoded.text);
 	const ours = fs.readFileSync(a.base);
 	const base = delta.decode(ours);
@@ -149,7 +188,7 @@ function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync
 
 	const part = (label, xs, what) => [xs.length ? `${label}: ${what} (${xs.length})` : `${label}: holds`, ...xs.map((s) => `  ${s}`)];
 	const text = [
-		`BDS ${buildOf(a.new)} against BDS ${OLD}'s palette and ${a.base} (sha256 ${crypto.createHash('sha256').update(ours).digest('hex')}), its capture ${a.dump ? `read from --dump ${a.dump}` : `decoded in ${a.image} (${decoded.image})`}`,
+		`BDS ${buildOf(a.new)} against BDS ${OLD}'s palette and ${a.base} (sha256 ${crypto.createHash('sha256').update(ours).digest('hex')}), its capture ${a.dump ? `read from --dump ${a.dump}` : `decoded in ${a.image} (${decoded.image})${decoded.shipped ? ` by packages/bedrock-protocol at main ${decoded.shipped}` : ''}`}`,
 		...part('run', problems, 'MISMATCH'),
 		...part('not kept, so not sent', notKept, 'listed'),
 		delta.render(r.report),
@@ -170,4 +209,4 @@ if (require.main === module) {
 	}
 }
 
-module.exports = { parseArgs, packKey, lines, palette, sent, main };
+module.exports = { SHIPPED, parseArgs, packKey, lines, palette, sent, exportShipped, main };

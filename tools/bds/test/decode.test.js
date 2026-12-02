@@ -213,6 +213,22 @@ test('the decode runs in a throwaway container with no network, the package and 
 	assert.ok(calls[1].includes('sha256:feed') && !calls[1].includes(dec.IMAGE) && lines[0].includes(`in ${dec.IMAGE} (sha256:feed),`));
 });
 
+test('--protocol-dir mounts that package read-only in place of ours, and the report names it', () => {
+	assert.equal(dec.parseArgs(['--dump', 'd.json'])['protocol-dir'], dec.PROTOCOL_DIR);
+	assert.ok(dec.dockerArgs('cap.bin', 'img').includes(`${dec.PROTOCOL_DIR}:/protocol:ro`));
+	const other = path.join(fx.tempDir('bds-decode-protocol'), 'packages', 'bedrock-protocol');
+	const a = dec.dockerArgs('cap.bin', 'img', other);
+	assert.ok(a.includes(`${other}:/protocol:ro`) && !a.some((x) => x.startsWith(`${dec.PROTOCOL_DIR}:`)));
+	const lines = [];
+	const calls = [];
+	const run = (cmd, args) => { calls.push([cmd, ...args]); return { status: 0, stdout: args[0] === 'image' ? 'sha256:feed\n' : JSON.stringify(dump()) }; };
+	assert.equal(dec.main(['--capture', 'cap.bin', '--data-dir', data(), '--protocol-dir', other], (s) => lines.push(s), run), 0);
+	assert.ok(calls[1].includes(`${other}:/protocol:ro`) && !calls[1].some((x) => x.startsWith(`${dec.PROTOCOL_DIR}:`)));
+	assert.ok(lines[0].includes(`, decoded by the package at ${other} `), lines[0]);
+	assert.equal(dec.main(['--capture', 'cap.bin', '--data-dir', data()], (s) => lines.push(s), run), 0);
+	assert.ok(lines[1].includes(', decoded by packages/bedrock-protocol ') && calls[4].includes(`${dec.PROTOCOL_DIR}:/protocol:ro`));
+});
+
 // What PHP prints for an uncaught throwable with display_errors=stderr, between lines a
 // failed decode could hold of the capture's own bytes.
 const FATAL = 'Fatal error: Uncaught RuntimeException: StartGamePacket decodes 10 of its 12 bytes in /tool/decode.php:99';

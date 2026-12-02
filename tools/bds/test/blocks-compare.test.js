@@ -6,7 +6,9 @@ const fs = require('fs');
 const path = require('path');
 const fx = require('../../test-support/fixtures');
 const delta = require('../blocks-delta');
+const decode = require('../decode');
 const cmp = require('../blocks-compare');
+const pkg = require('../../lib/packages');
 
 // Invented blocks, written as BDS would save and send them. fixture:frame gains `check`, and
 // fixture:void is a leftover the pack sets in the level, since no structure holds it.
@@ -81,6 +83,7 @@ test('the target build gives each kept state its sent ID and the rest our order,
 	assert.equal(code, 0, text);
 	assert.deepEqual(calls.map((c) => c.slice(0, 3)), [['docker', 'image', 'inspect'], ['timeout', '--kill-after=10', '300'], ['docker', 'rm', '-f']]);
 	assert.ok(calls[1].some((x) => x.endsWith(`${path.join(root, '1.26.70.22', 'capture.bin')}:/capture.bin:ro`)));
+	assert.ok(calls[1].includes(`${decode.PROTOCOL_DIR}:/protocol:ro`));
 	assert.ok(fs.readFileSync(out).equals(delta.encode(NEW.map((s) => s.c))));
 	assert.equal(`${text}\n`, fs.readFileSync(path.join(root, '1.26.70.22', 'blocks-report.txt'), 'utf8'));
 	assert.match(text.split('\n')[0], /^BDS 1\.26\.70\.22 against .*, its capture decoded in local-pocketmine-mp:latest \(sha256:feed\)$/);
@@ -182,6 +185,72 @@ test('the control on 1.26.63.1 gives our file back entry for entry, and names ea
 	assert.equal(v.code, 1);
 	assert.match(v.text, /^MATCH$/m);
 	assert.match(v.text, /^e, control: MISMATCH, not our file entry for entry \(6\)$/m);
+});
+
+// git and tar as the control's export meets them: cat-file finds the pin or fetch gets it,
+// and tar unpacks a package whose ProtocolInfo.php names protocol. RUNNER_TEMP is a fresh
+// directory for the call, so what the export leaves behind is all that is in it.
+function control(dump, { has = true, fetched = true, protocol = 2225, decodeStatus = 0 } = {}) {
+	const calls = [];
+	const run = (cmd, a, opts = {}) => {
+		calls.push([cmd, ...a]);
+		if (cmd === 'git') return { status: { 'cat-file': has ? 0 : 128, fetch: fetched ? 0 : 128 }[a[2]] ?? 0, stdout: '', stderr: '' };
+		if (cmd === 'tar') {
+			fx.writeTree(opts.cwd, { 'packages/bedrock-protocol/src/ProtocolInfo.php': `<?php\n\tpublic const CURRENT_PROTOCOL = ${protocol};\n` });
+			return { status: 0 };
+		}
+		if (a[0] === 'image') return { status: 0, stdout: 'sha256:feed\n' };
+		if (cmd === 'timeout') return decodeStatus ? { status: decodeStatus, stdout: '', stderr: '' } : { status: 0, stdout: JSON.stringify(dump) };
+		return { status: 0 };
+	};
+	const temp = fx.tempDir('bds-runner-temp');
+	const before = process.env.RUNNER_TEMP;
+	process.env.RUNNER_TEMP = temp;
+	return { calls, run, temp, restore: () => (before === undefined ? delete process.env.RUNNER_TEMP : (process.env.RUNNER_TEMP = before)) };
+}
+
+test('the control decodes with packages/bedrock-protocol exported from the pinned main commit under RUNNER_TEMP, removes it, and names the commit beside the image', () => {
+	const { args, dump } = setup('1.26.63.1', OLD);
+	const c = control(dump);
+	try {
+		const { code, text } = go([...args, '--control'], c.run);
+		assert.equal(code, 0, text);
+		assert.match(cmp.SHIPPED.sha, /^[0-9a-f]{40}$/);
+		assert.deepEqual(c.calls.map((x) => x.slice(0, 4)), [['git', '-C', pkg.REPO, 'cat-file'], ['git', '-C', pkg.REPO, 'archive'], ['tar', '-xf', 'bedrock-protocol.tar'], ['docker', 'image', 'inspect', '--format'], ['timeout', '--kill-after=10', '300', 'docker'], ['docker', 'rm', '-f', c.calls[5][3]]]);
+		assert.deepEqual(c.calls[0].slice(4), ['-e', `${cmp.SHIPPED.sha}^{commit}`]);
+		assert.deepEqual(c.calls[1].slice(4), ['--format=tar', '-o', c.calls[1][6], cmp.SHIPPED.sha, 'packages/bedrock-protocol']);
+		assert.ok(c.calls[1][6].startsWith(c.temp + path.sep));
+		const mount = c.calls[4].find((x) => x.endsWith(':/protocol:ro'));
+		assert.ok(mount.startsWith(c.temp + path.sep) && mount.endsWith(`${path.join('packages', 'bedrock-protocol')}:/protocol:ro`), mount);
+		assert.deepEqual(fs.readdirSync(c.temp), []);
+		assert.match(text.split('\n')[0], new RegExp(`, its capture decoded in local-pocketmine-mp:latest \\(sha256:feed\\) by packages/bedrock-protocol at main ${cmp.SHIPPED.sha}$`));
+		assert.match(text, /\nMATCH, written to /);
+	} finally {
+		c.restore();
+	}
+});
+
+test('a pin the clone lacks is fetched from origin, and the control refuses one origin does not give, a package not 2225 or a failed decode, removing the export each time', () => {
+	const { args, dump } = setup('1.26.63.1', OLD);
+	const cases = [
+		[{ has: false }, null],
+		[{ has: false, fetched: false }, /^Error: blocks-compare: main commit [0-9a-f]{40} is not in this clone and origin did not give it, so the control has no 2225 package to decode with$/],
+		[{ protocol: 2226 }, /^Error: blocks-compare: packages\/bedrock-protocol at [0-9a-f]{40} is protocol 2226, not 2225$/],
+		[{ decodeStatus: 255 }, /^Error: decode\.php exited 255/],
+	];
+	for (const [over, refusal] of cases) {
+		const c = control(dump, over);
+		try {
+			if (refusal) assert.throws(() => go([...args, '--control'], c.run), refusal);
+			else assert.equal(go([...args, '--control'], c.run).code, 0);
+			assert.deepEqual(fs.readdirSync(c.temp), []);
+			if (over.has === false) assert.deepEqual(c.calls[1], ['git', '-C', pkg.REPO, 'fetch', '--no-tags', '--depth=1', 'origin', cmp.SHIPPED.sha]);
+			if (over.fetched === false || over.protocol) assert.ok(!c.calls.some(([cmd]) => cmd === 'timeout'));
+			assert.ok(!c.calls.some(([cmd, , , verb]) => cmd === 'git' && ['checkout', 'switch', 'worktree', 'reset'].includes(verb)));
+		} finally {
+			c.restore();
+		}
+	}
 });
 
 test('the builds are the ruling\'s, and nothing is written into this repository', () => {

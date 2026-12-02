@@ -34,6 +34,7 @@ const decode = require('./decode');
 const delta = require('./blocks-delta');
 const leveldb = require('./leveldb');
 const samples = require('./samples');
+const upgrade = require('./blocks-upgrade');
 const pkg = require('../lib/packages');
 
 const BASE = path.join(pkg.REPO, 'packages', 'bedrock-data', 'canonical_block_states.nbt');
@@ -94,11 +95,15 @@ function parseArgs(args) {
 
 // blocks-pack names a permutation by its type ID and getAllStates() as JSON, where a byte
 // state is a bool.
-function packKey(s) {
+function packName(s) {
 	const at = s.indexOf('{');
-	if (at < 1) fail(`${s} is not a key blocks-pack logs`);
-	const states = Object.entries(JSON.parse(s.slice(at))).map(([k, v]) => (typeof v === 'boolean' ? [k, 'b', Number(v)] : [k, typeof v === 'number' ? 'i' : 's', v]));
-	return samples.stateKey({ name: s.slice(0, at), states });
+	return at < 1 ? fail(`${s} is not a key blocks-pack logs`) : s.slice(0, at);
+}
+
+function packKey(s) {
+	const name = packName(s);
+	const states = Object.entries(JSON.parse(s.slice(name.length))).map(([k, v]) => (typeof v === 'boolean' ? [k, 'b', Number(v)] : [k, typeof v === 'number' ? 'i' : 's', v]));
+	return samples.stateKey({ name, states });
 }
 
 // Each RIFTAL_ line of a log the BDS runs wrote, as its kind and its JSON or null.
@@ -114,6 +119,10 @@ function lines(file) {
 	});
 }
 
+// A build's states: its structure palette, then the leftover row as the level stores it,
+// with `at`, each position blocks-pack reads, and `row`, the row's positions. A leftover is
+// its cell in the row, matched to the SAVED line by name only, since BDS stores some blocks
+// without a state the Script API reports, such as structure_void's structure_void_type.
 function palette(dir) {
 	const file = path.join(dir, 'blocks.log');
 	const saved = lines(file).filter(([k]) => k === 'SAVED');
@@ -124,12 +133,13 @@ function palette(dir) {
 	if (keys.length !== 1) fail(`${dir}'s level holds ${keys.length} templates named ${STRUCTURE}, not one`);
 	const [, list] = leveldb.get(leveldb.nbt(db.get(keys[0]), 0)[0], 'structure', 'palette', 'default', 'block_palette');
 	if (list.length !== structure) fail(`${dir}'s structure palette holds ${list.length} states, and the pack saved ${structure}`);
-	const want = new Map(leftover.map((k) => [packKey(k), k]));
-	const found = new Map();
-	for (const layers of leveldb.subChunks(db).values()) for (const c of new Set(layers[0])) if (want.has(delta.key(c))) found.set(delta.key(c), c);
-	const missing = [...want].filter(([k]) => !found.has(k)).map(([, k]) => k);
-	if (missing.length) fail(`${dir}'s level holds no ${missing.join(', ')}, which the pack set in it`);
-	return { states: [...list, ...found.values()], leftover };
+	const at = upgrade.level(db);
+	const row = [...at].filter(([where]) => where.startsWith('level '));
+	if (row.length !== leftover.length) fail(`${dir}'s leftover row holds ${row.length} blocks, and the pack set ${leftover.length}`);
+	row.forEach(([where, c], j) => {
+		if (leveldb.get(c, 'name') !== packName(leftover[j])) fail(`${dir}'s level holds ${leveldb.get(c, 'name')} at ${where}, where the pack set ${leftover[j]}`);
+	});
+	return { states: [...list, ...row.map(([, c]) => c)], leftover, at, row: row.map(([where]) => where) };
 }
 
 // The states BDS kept when placed, each with the ID it sent, as build() takes them.
@@ -139,35 +149,39 @@ function sent(dir, dump, now, problems, notKept) {
 	const placed = ls.filter(([k]) => k === 'PLACED').map(([, v]) => v);
 	const all = ls.filter(([k]) => k === 'PLACED_ALL');
 	if (dump.start_game?.hashes !== false) problems.push('the capture has no StartGamePacket with sequential block network IDs');
-	for (const [, v] of ls.filter(([k]) => k === 'ERROR')) problems.push(`the pack logged RIFTAL_ERROR ${v ?? ''}`.trim());
+	for (const [, v] of ls.filter(([k]) => k === 'ERROR')) problems.push(`the pack logged RIFTAL_ERROR ${(v && typeof v === 'object' ? v.message : v) ?? ''}`.trim());
 	if (all.length !== 1 || all[0][1]?.placed !== placed.length) problems.push(`${file} holds ${placed.length} RIFTAL_PLACED lines, and no RIFTAL_PLACED_ALL counts them`);
-	// The pack reads its leftover row with no wait for the chunk and stops at the first air,
-	// so a leftover it never placed is named here rather than left to item a.
-	for (const k of now.leftover) if (!placed.some((p) => p.level && p.key === k)) problems.push(`${k} is a leftover the pack never placed`);
+	// Each PLACED line names the position the pack read its block from, and the state is the
+	// level's compound there. The pack's key is kept for messages only.
+	const source = (p) => (p.structure ? upgrade.pos('structure', p.structure) : p.level ? upgrade.pos('level', p.level) : 'no source');
+	// The pack stops its leftover row at the first air, so a leftover it never placed is named
+	// here rather than left to item a.
+	now.row.forEach((where, j) => {
+		if (!placed.some((p) => source(p) === where)) problems.push(`${now.leftover[j]} is a leftover the pack never placed`);
+	});
 
 	const pos = ({ x, y, z }) => `${x},${y},${z}`;
 	const [slots, updates] = [new Map(), new Map()];
 	const at = (m, k) => m.get(k) || m.set(k, []).get(k);
-	for (const p of placed) if (!at(slots, pos(p.at)).includes(p.key)) at(slots, pos(p.at)).push(p.key);
+	for (const p of placed) if (!at(slots, pos(p.at)).some(([k]) => k === p.key)) at(slots, pos(p.at)).push([p.key, source(p)]);
 	for (const [x, y, z, id, , layer] of dump.block_updates || []) if (layer === 0) at(updates, pos({ x, y, z })).push(id);
 	const claims = [];
 	for (const [where, ks] of slots) {
 		if (ks.length > 2) fail(`${ks.length} states were placed at ${where}, more than this tool tells apart`);
 		const ids = updates.get(where) || [];
 		const shares = ks.length === 1 ? [ids] : ids.length < 2 ? [[], []] : [ids.slice(0, -1), ids.slice(-1)];
-		ks.forEach((k, i) => {
+		ks.forEach(([k, from], i) => {
 			const s = shares[i];
-			if (s.length && s.every((id) => id === s[0])) claims.push([k, s[0]]);
-			else notKept.push(`${k} at ${where}: ${s.length ? `sent as ${[...new Set(s)].join(' and ')}` : 'no update of its own'}`);
+			if (!(s.length && s.every((id) => id === s[0]))) notKept.push(`${k} at ${where}: ${s.length ? `sent as ${[...new Set(s)].join(' and ')}` : 'no update of its own'}`);
+			else if (!now.at.has(from)) problems.push(`${k} was placed from ${from}, where the level holds no block`);
+			else claims.push([k, now.at.get(from), s[0]]);
 		});
 	}
 	const by = new Map();
-	for (const [k, id] of claims) by.set(id, new Set([...(by.get(id) || []), k]));
-	const byKey = new Map(now.states.map((c) => [delta.key(c), c]));
-	return claims.flatMap(([k, id]) => {
-		if (by.get(id).size > 1) notKept.push(`${k}: sent as ${id}, as ${by.get(id).size - 1} other states were`);
-		else if (!byKey.has(packKey(k))) problems.push(`${k} was placed and is not in the palette`);
-		else return [[byKey.get(packKey(k)), id]];
+	for (const [, c, id] of claims) by.set(id, new Set([...(by.get(id) || []), delta.key(c)]));
+	return claims.flatMap(([k, c, id]) => {
+		if (by.get(id).size === 1) return [[c, id]];
+		notKept.push(`${k}: sent as ${id}, as ${by.get(id).size - 1} other states were`);
 		return [];
 	});
 }

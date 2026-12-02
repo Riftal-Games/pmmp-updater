@@ -206,18 +206,20 @@ test('with --blocks the session outlasts the WANTED packets by more than 2 s and
 	assert.ok(lines.includes('9\tTextPacket\t2 packets'));
 });
 
+// The pack's line after the command shows the command ran, so no CommandOutputPacket clause
+// follows it.
 test('with --blocks the pack\'s line naming RIFTAL_ERROR, or any kind but RIFTAL_DONE, fails the session', async () => {
 	for (const kind of ['RIFTAL_ERROR', 'RIFTAL_SAVED']) {
 		const { code, lines } = await blocksSession(24, 10, false, { answer: { 77: [[9, kind]] } });
-		assert.deepEqual([code, lines.at(-1)], [1, `tracer: blocks-pack ended on ${kind}; no CommandOutputPacket answered the start command`]);
+		assert.deepEqual([code, lines.at(-1)], [1, `tracer: blocks-pack ended on ${kind}`]);
 	}
 });
 
 test('with --blocks a second RIFTAL_ line in the capture fails the session, in its own packet or in the same one', async () => {
 	const after = await blocksSession(24, 10, false, { later: [[77, 500, 9, 'RIFTAL_DONE']] });
-	assert.deepEqual([after.code, after.lines.at(-1)], [1, 'tracer: 2 RIFTAL_ chat lines from blocks-pack, not one; no CommandOutputPacket answered the start command']);
+	assert.deepEqual([after.code, after.lines.at(-1)], [1, 'tracer: 2 RIFTAL_ chat lines from blocks-pack, not one']);
 	const one = await blocksSession(24, 10, false, { answer: { 77: [[9, 'RIFTAL_DONE RIFTAL_ERROR']] } });
-	assert.deepEqual([one.code, one.lines.at(-1)], [1, 'tracer: 2 RIFTAL_ chat lines from blocks-pack, not one; no CommandOutputPacket answered the start command']);
+	assert.deepEqual([one.code, one.lines.at(-1)], [1, 'tracer: 2 RIFTAL_ chat lines from blocks-pack, not one']);
 });
 
 test('with --blocks a RIFTAL_DONE fails the session while a sub-chunk is unanswered and SetLocalPlayerAsInitialized was never sent', async () => {

@@ -34,13 +34,21 @@ const NEW = [
 	...[0, 1].flatMap((s) => [false, true].map((check) => state('fixture:frame', { stability: s, check }, 2))), state('fixture:void', {}, 2),
 ];
 
-// One log file of one write batch: the template, and each leftover alone in a sub-chunk.
+// One log file of one write batch: the template, a row of n blocks with palette entry i at
+// structure i,0,0, and the leftover row's sub-chunk, 4 bits a block, holding each leftover
+// from 16,260,-48 along x, then air.
+const LEFTOVER = { x: 16, y: 260, z: -48 };
 function level(dir, states) {
 	const [list, leftover] = [states.slice(0, -1), states.slice(-1)];
-	const template = [['structure', 10, [['palette', 10, [['default', 10, [['block_palette', 9, [10, list.map((s) => s.c)]]]]]]]]];
-	const ops = [['structuretemplate_riftal:blocks', leRoot(template)], ...leftover.map((s, i) => [Buffer.concat([u32(1 + i), u32(-3), Buffer.from([0x2f, 16])]).toString('latin1'), Buffer.concat([Buffer.from([9, 1, 16, 0]), leRoot(s.c)])])];
+	const indices = [...list.keys()];
+	const template = [['size', 9, [3, [list.length, 1, 1]]], ['structure', 10, [['block_indices', 9, [9, [[3, indices], [3, indices.map(() => -1)]]]],
+		['palette', 10, [['default', 10, [['block_palette', 9, [10, list.map((s) => s.c)]]]]]]]]];
+	const words = Buffer.alloc(2048);
+	leftover.forEach((_, j) => words.writeUInt32LE((j + 1) << 16, 128 * j));
+	const sub = Buffer.concat([Buffer.from([9, 1, 16, 4 << 1]), words, u32(1 + leftover.length), leRoot(state('minecraft:air').c), ...leftover.map((s) => leRoot(s.c))]);
+	const ops = [['structuretemplate_riftal:blocks', leRoot(template)], [Buffer.concat([u32(1), u32(-3), Buffer.from([0x2f, 16])]).toString('latin1'), sub]];
 	const batch = Buffer.concat([Buffer.alloc(8, 0), u32(ops.length), ...ops.map(([k, v]) => Buffer.concat([Buffer.from([1]), varint(k.length), Buffer.from(k, 'latin1'), varint(v.length), v]))]);
-	const saved = { structure: list.length, leftover: leftover.map((s) => s.key) };
+	const saved = { structure: list.length, leftover: leftover.map((s) => s.saved || s.key) };
 	return fx.writeTree(dir, {
 		'level/db/000003.log': Buffer.concat([u32(0), Buffer.from([batch.length & 0xff, batch.length >> 8, 1]), batch]),
 		'blocks.log': `[2026-12-01 10:00:00:000 INFO] [Scripting] RIFTAL_SAVED ${JSON.stringify(saved)}\n`,
@@ -50,10 +58,13 @@ function level(dir, states) {
 // Every state but air at its own slot, air last over slot 0, each sent as its index. The
 // first block at slot 0 is sent twice, and the lit lamp turns into the unlit one, so it is
 // not kept.
+// Each PLACED line names where the pack read its block, and logs `placed` in place of the
+// key where a state gives one, as the Script API may report states its compound lacks.
 const at = (n) => ({ x: 2 * n, y: 264, z: 0 });
 function target(dir, states, { ids = states.map((_, i) => i), drop = [], updates = (u) => u } = {}) {
 	const placed = [...states.slice(1).map((s, i) => [s, at(i)]), [states[0], at(0)]].filter(([s]) => !drop.includes(s));
-	const log = placed.map(([s, p]) => `[INFO] RIFTAL_PLACED ${JSON.stringify({ at: p, [s === states[states.length - 1] ? 'level' : 'structure']: p, key: s.key })}`);
+	const from = (s) => (s === states[states.length - 1] ? { level: LEFTOVER } : { structure: { x: states.indexOf(s), y: 0, z: 0 } });
+	const log = placed.map(([s, p]) => `[INFO] RIFTAL_PLACED ${JSON.stringify({ at: p, ...from(s), key: s.placed || s.key })}`);
 	const sends = { 1: [ids[1], ids[1]], 2: [ids[2], 1] };
 	const list = placed.flatMap(([s, p]) => (sends[states.indexOf(s)] || [ids[states.indexOf(s)]]).map((id) => [p.x, p.y, p.z, id, 3, 0]));
 	fx.writeTree(level(dir, states), { 'placed.log': [...log, `[INFO] RIFTAL_PLACED_ALL {"placed":${placed.length}}`, 'RIFTAL_DONE'].join('\n') });
@@ -137,10 +148,10 @@ test('a leftover never placed, a hashed capture, an error line or a short count 
 	}
 	const { root, args } = setup();
 	const placed = path.join(root, '1.26.70.22', 'placed.log');
-	fs.writeFileSync(placed, `${fs.readFileSync(placed, 'utf8').replace('"placed":8', '"placed":3')}\n[INFO] RIFTAL_ERROR "boom"`);
+	fs.writeFileSync(placed, `${fs.readFileSync(placed, 'utf8').replace('"placed":8', '"placed":3')}\n[INFO] RIFTAL_ERROR "boom"\n[INFO] RIFTAL_ERROR {"name":"Error","message":"Error: chunk 1,-3 never loaded"}`);
 	const { code, text } = go([...args, '--dump', path.join(root, 'dump.json')]);
 	assert.equal(code, 1);
-	assert.match(text, /^ {2}the pack logged RIFTAL_ERROR boom$/m);
+	assert.match(text, /^ {2}the pack logged RIFTAL_ERROR boom\n {2}the pack logged RIFTAL_ERROR Error: chunk 1,-3 never loaded$/m);
 	assert.match(text, /^ {2}.*placed\.log holds 8 RIFTAL_PLACED lines, and no RIFTAL_PLACED_ALL counts them$/m);
 });
 
@@ -157,7 +168,8 @@ test('a palette is refused when the SAVED line, the template or a leftover does 
 		['blocks.log', (t) => t + t, /blocks\.log holds 2 RIFTAL_SAVED lines, not one$/],
 		['blocks.log', (t) => t.replace('RIFTAL_SAVED {', 'RIFTAL_SAVED {{'), /blocks\.log has a RIFTAL_SAVED line that is not JSON$/],
 		['blocks.log', (t) => t.replace('"structure":5', '"structure":4'), /structure palette holds 5 states, and the pack saved 4$/],
-		['blocks.log', (t) => t.replace('fixture:void{}', 'fixture:gone{}'), /level holds no fixture:gone\{\}, which the pack set in it$/],
+		['blocks.log', (t) => t.replace('fixture:void{}', 'fixture:gone{}'), /level holds fixture:void at level 16,260,-48, where the pack set fixture:gone\{\}$/],
+		['blocks.log', (t) => t.replace('"leftover":["fixture:void{}"]', '"leftover":["fixture:void{}","fixture:void{}"]'), /leftover row holds 1 blocks, and the pack set 2$/],
 		['level/db/000003.log', (t) => t.replace('riftal:blocks', 'riftal:blockz'), /level holds 0 templates named riftal:blocks, not one$/],
 	];
 	for (const [file, edit, refusal] of cases) {
@@ -167,6 +179,23 @@ test('a palette is refused when the SAVED line, the template or a leftover does 
 		fs.writeFileSync(f, edit(fs.readFileSync(f, 'latin1')), 'latin1');
 		assert.throws(() => cmp.palette(dir), refusal);
 	}
+});
+
+// BDS stores structure_void without the structure_void_type the Script API reports, so the
+// pack's keys for a block can carry a state its compound lacks.
+test('a leftover and a placed block pair with the level\'s compound by position, whatever states the pack\'s key gives them', () => {
+	const extra = (s, k) => ({ ...s, saved: k, placed: k });
+	const states = NEW.map((s) => (s.key === 'fixture:void{}' ? extra(s, 'fixture:void{"void_type":"void"}') : s.key === 'fixture:lamp{"lit":false}' ? extra(s, 'fixture:lamp{"lit":false,"api_only":"x"}') : s));
+	const { root, args, out } = setup('1.26.70.22', states);
+	const { code, text } = go([...args, '--dump', path.join(root, 'dump.json')]);
+	assert.equal(code, 0, text);
+	assert.match(text, /^run: holds$/m);
+	assert.ok(fs.readFileSync(out).equals(delta.encode(NEW.map((s) => s.c))));
+	const placed = path.join(root, '1.26.70.22', 'placed.log');
+	fs.writeFileSync(placed, fs.readFileSync(placed, 'utf8').replace('"structure":{"x":3,"y":0,"z":0}', '"structure":{"x":9,"y":0,"z":0}'));
+	const r = go([...args, '--dump', path.join(root, 'dump.json')]);
+	assert.equal(r.code, 1);
+	assert.match(r.text, /^ {2}fixture:frame\{"stability":0,"check":false\} was placed from structure 9,0,0, where the level holds no block$/m);
 });
 
 test('the control on 1.26.63.1 gives our file back entry for entry, and names each entry it does not', () => {

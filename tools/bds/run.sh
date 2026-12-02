@@ -72,6 +72,13 @@ bds_log() {
 	grep -aE 'Version: |ERROR\]' bds.log >&2 || true
 }
 
+# A RIFTAL_ERROR line's message can name BDS's blocks, so of the pack's first three only
+# the error's name and the chunk it waited on are printed.
+pack_errors() {
+	echo "== the pack's errors, their names and chunks only" >&2
+	grep -a 'RIFTAL_ERROR' "$1" | head -n 3 | grep -oE '"name":"[A-Za-z][A-Za-z0-9_]{0,63}"|chunk -?[0-9]{1,3},-?[0-9]{1,3} never loaded' >&2 || true
+}
+
 LD_LIBRARY_PATH=. ./bedrock_server </dev/null >bds.log 2>&1 &
 if ! timeout 180 bash -c 'until grep -q "Server started" bds.log; do sleep 1; done'; then
 	bds_log
@@ -89,7 +96,9 @@ seconds=120
 [ -z "$blocks" ] || seconds=300
 timeout "$seconds" "$node" /tool/tracer.js --protocol-info /proto/protocol_info.json --out /out --transport "$4" ${blocks:+--blocks --deadline 280} || status=$?
 sockets "after the session"
-# The pack's lines name BDS's blocks and states, so they go to /out and are never printed.
+# The pack's lines name BDS's blocks and states, so they go to /out, and of a failed
+# session's only what pack_errors keeps is printed.
 [ -z "$blocks" ] || grep -a 'RIFTAL_' bds.log >/out/placed.log || status=1
+[ -z "$blocks" ] || [ "$status" = 0 ] || pack_errors /out/placed.log
 bds_log
 exit "$status"

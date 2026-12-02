@@ -241,7 +241,7 @@ function trace(a, log, transport) {
 	const state = { compressed: false, cipher: null };
 	const records = [];
 	const wanted = () => WANTED.every((n) => records.some((r) => r.id === ids[n]));
-	const blocks = { pending: 0, spawned: false, initialised: false, started: false, early: false, done: false, quiet: null, unique: 0n, runtime: 0, uuid: crypto.randomBytes(16), answer: undefined };
+	const blocks = { pending: 0, spawned: false, initialised: false, started: false, early: false, answered: false, done: false, quiet: null, unique: 0n, runtime: 0, uuid: crypto.randomBytes(16), answer: undefined };
 	// Every packet that can change whether --blocks is ready to say it is initialised.
 	const join = new Set([ids.LevelChunkPacket, ids.SubChunkPacket, ids.PlayStatusPacket, ...WANTED.map((n) => ids[n])]);
 	const link = transport || (a.transport === 'raknet' ? raknet.transport(a.port) : nethernet.transport({ port: a.port, info, keys, log }));
@@ -259,8 +259,9 @@ function trace(a, log, transport) {
 			const missing = WANTED.filter((n) => !records.some((r) => r.id === ids[n]));
 			if (a.blocks && !blocks.done) missing.push('blocks-pack\'s RIFTAL_ chat line');
 			const wrong = [...(missing.length ? [`missing ${missing.join(', ')}`] : []), ...(a.blocks ? blocksProblems(records, ids, blocks) : [])];
-			// Some commands get no CommandOutputPacket, so BDS's answer only explains a failure.
-			if (wrong.length && blocks.started) wrong.push(blocks.answer === undefined ? 'no CommandOutputPacket answered the start command' : `BDS answered the start command with success count ${blocks.answer}`);
+			// Some commands get no CommandOutputPacket, so BDS's answer only explains a failure,
+			// and one the pack answered after the command shows the command ran.
+			if (wrong.length && blocks.started && !blocks.answered) wrong.push(blocks.answer === undefined ? 'no CommandOutputPacket answered the start command' : `BDS answered the start command with success count ${blocks.answer}`);
 			if (error || wrong.length) log(`tracer: ${error ? error.message : wrong.join('; ')}`);
 			resolve(error || wrong.length ? 1 : 0);
 		};
@@ -270,7 +271,7 @@ function trace(a, log, transport) {
 			records.push({ id, packet });
 			const payload = packet.subarray(readVarint(packet, 0)[1]);
 			if (id === ids.PlayStatusPacket && payload.readUInt32BE(0) === 3) blocks.spawned = true;
-			if (a.blocks && id === ids.TextPacket && packet.includes('RIFTAL_') && !blocks.started) blocks.early = true;
+			if (a.blocks && id === ids.TextPacket && packet.includes('RIFTAL_')) blocks[blocks.started ? 'answered' : 'early'] = true;
 			if (id === ids.NetworkSettingsPacket) {
 				state.compressed = true;
 				game(loginPacket(ids, info, keys, a.port));

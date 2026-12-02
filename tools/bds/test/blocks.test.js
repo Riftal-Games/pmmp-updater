@@ -64,14 +64,23 @@ test('the pack sends its one chat line only through end, which sends at most onc
 
 // main.js against a stand-in for @minecraft/server: a level holding a saved structure of
 // one fixture block, with the events, queued runs and command registry the test drives.
+// getBlock reads nothing at a position `unloaded` holds, and `trail` lists in order each
+// command the pack runs, each read that found no block and each block it sets.
 let runs = 0;
-async function packRun(source) {
-	const [placed, said, queued, events, commands] = [[], [], [], {}, []];
+async function packRun(source, unloaded = () => false) {
+	const [placed, said, queued, events, commands, logged, trail] = [[], [], [], {}, [], [], []];
 	const air = { type: { id: 'minecraft:air' }, getAllStates: () => ({}) };
 	const stone = { type: { id: 'fixture:stone' }, getAllStates: () => ({}) };
 	const n = ++runs;
+	const getBlock = (at) => {
+		if (unloaded(at)) {
+			trail.push(`unloaded ${at.x},${at.y},${at.z}`);
+			return undefined;
+		}
+		return { permutation: air, setPermutation: (p) => { trail.push(`set ${p.type.id}`); placed.push([at, p.type.id]); } };
+	};
 	globalThis[`riftalPack${n}`] = {
-		console: { log: () => {} },
+		console: { log: (s) => logged.push(s) },
 		CommandPermissionLevel: { Any: 0, GameDirectors: 1, Admin: 2, Host: 3, Owner: 4 },
 		CustomCommandStatus: { Success: 0, Failure: 1 },
 		system: {
@@ -82,7 +91,7 @@ async function packRun(source) {
 		},
 		world: {
 			afterEvents: new Proxy({}, { get: (_, name) => ({ subscribe: (fn) => { events[name] = fn; } }) }),
-			getDimension: () => ({ getBlock: (at) => ({ permutation: air, setPermutation: (p) => placed.push([at, p.type.id]) }) }),
+			getDimension: () => ({ getBlock, runCommand: (c) => trail.push(`command ${c}`) }),
 			structureManager: { get: () => ({ size: { x: 1, y: 1, z: 1 }, getBlockPermutation: () => stone }) },
 			sendMessage: (m) => said.push(m),
 		},
@@ -97,7 +106,7 @@ async function packRun(source) {
 		while (queued.length) queued.shift()();
 		for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 	};
-	return { placed, said, events, commands, settle };
+	return { placed, said, events, commands, logged, trail, settle };
 }
 
 // What the pack has set and said once the client has spawned, then after each of two
@@ -128,6 +137,23 @@ test('the same check fails the pack\'s start on playerSpawn', async () => {
 	const old = MAIN.replace("\telse start = () => place(dim, structure).then(() => end('RIFTAL_DONE'), fail);\n", "\telse world.afterEvents.playerSpawn.subscribe(({ initialSpawn }) => initialSpawn && place(dim, structure).then(() => end('RIFTAL_DONE'), fail));\n");
 	assert.notEqual(old, MAIN);
 	assert.deepEqual((await packStart(old)).spawned, { placed: 1, said: ['RIFTAL_DONE'] });
+});
+
+test('the pack keeps every chunk it touches ticking, sets nothing until each has loaded, and names a chunk that never loads', async () => {
+	const started = async (unloaded) => {
+		const p = await packRun(MAIN, unloaded);
+		p.events.worldLoad();
+		p.commands[0][1]({});
+		await p.settle();
+		return p;
+	};
+	const add = 'command tickingarea add 16 260 -48 63 260 47 riftal_blocks';
+	let polls = 0;
+	const late = await started((at) => at.x === 32 && at.y === 260 && at.z === -16 && polls++ < 3);
+	assert.deepEqual([late.trail, late.said], [[add, ...Array(3).fill('unloaded 32,260,-16'), 'set fixture:stone', 'command tickingarea remove riftal_blocks'], ['RIFTAL_DONE']]);
+	const never = await started((at) => at.x === 48 && at.y === 260 && at.z === 32);
+	assert.deepEqual([never.trail[0], never.trail.slice(1).every((s) => s === 'unloaded 48,260,32'), never.trail.length, never.placed, never.said], [add, true, 242, [], ['RIFTAL_ERROR']]);
+	assert.deepEqual(never.logged, ['RIFTAL_ERROR {"name":"Error","message":"Error: chunk 3,2 never loaded"}']);
 });
 
 test('the pack\'s @minecraft/server is 2.1.0, the first stable version with CustomCommandRegistry', () => {

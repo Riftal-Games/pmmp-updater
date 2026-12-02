@@ -239,21 +239,25 @@ function parseArgs(args) {
 	return v;
 }
 
+// decode.php's JSON for a capture, and the ID of the image it ran in.
+function decodeCapture(capture, tag, docker, run = spawnSync) {
+	const id = run(docker, ['image', 'inspect', '--format', '{{.Id}}', tag], { encoding: 'utf8' });
+	if (id.error || id.status !== 0 || !id.stdout.trim()) throw id.error || new Error(`no image ${tag}`);
+	const args = dockerArgs(capture, id.stdout.trim());
+	const r = run('timeout', ['--kill-after=10', '300', docker, ...args], { encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'inherit'] });
+	// A forced timeout can kill the docker CLI while the container runs on.
+	run(docker, ['rm', '-f', args[args.indexOf('--name') + 1]], { stdio: 'ignore' });
+	if (r.error || r.status !== 0) throw r.error || new Error(`decode.php exited ${r.status}`);
+	return { image: id.stdout.trim(), text: r.stdout };
+}
+
 function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync) {
 	const a = parseArgs(argv);
 	let text = a.dump && fs.readFileSync(a.dump, 'utf8');
 	let image = '';
 	if (a.capture) {
-		const id = run(a.docker, ['image', 'inspect', '--format', '{{.Id}}', a.image], { encoding: 'utf8' });
-		if (id.error || id.status !== 0 || !id.stdout.trim()) throw id.error || new Error(`no image ${a.image}`);
-		image = id.stdout.trim();
-		const args = dockerArgs(a.capture, image);
-		const r = run('timeout', ['--kill-after=10', '300', a.docker, ...args], { encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'inherit'] });
-		// A forced timeout can kill the docker CLI while the container runs on.
-		run(a.docker, ['rm', '-f', args[args.indexOf('--name') + 1]], { stdio: 'ignore' });
-		if (r.error || r.status !== 0) throw r.error || new Error(`decode.php exited ${r.status}`);
-		if (a['save-dump']) fs.writeFileSync(a['save-dump'], r.stdout);
-		text = r.stdout;
+		({ image, text } = decodeCapture(a.capture, a.image, a.docker, run));
+		if (a['save-dump']) fs.writeFileSync(a['save-dump'], text);
 	}
 	const d = JSON.parse(text);
 	const r = compare(d, a['data-dir']);
@@ -266,4 +270,4 @@ if (require.main === module) {
 	try { process.exitCode = main(process.argv.slice(2)); } catch (e) { process.stderr.write(`bds decode: ${e.message}\n`); process.exitCode = 2; }
 }
 
-module.exports = { IMAGE, AUTOLOAD, leStates, fnv1a32, blockHash, resolver, itemJson, metaLookup, ingredientJson, phpJson, sortRecipes, recipes, unmatched, derive, diff, leftOut, compare, dockerArgs, parseArgs, main };
+module.exports = { IMAGE, AUTOLOAD, leStates, fnv1a32, blockHash, resolver, itemJson, metaLookup, ingredientJson, phpJson, sortRecipes, recipes, unmatched, derive, diff, leftOut, compare, dockerArgs, decodeCapture, parseArgs, main };

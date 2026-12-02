@@ -5,19 +5,14 @@ import { permutations, position, slot } from './permutations.js';
 // permutation BDS resolves into the structure riftal:blocks, whose palette is then BDS's own
 // NBT for each. One a structure cannot hold, such as structure_void, is set in the level at
 // LEFTOVER instead, so a saved sub-chunk holds it.
-// In that level again, run by run.sh beside the tracer, it waits until a player selects
-// hotbar slot SIGNAL, which the tracer does only once every sub-chunk it asked for is
-// answered and it has sent SetLocalPlayerAsInitialized. BDS 1.26.60.6 fires playerSpawn
-// before then, and a block set before the client holds its sub-chunk reaches it in the
-// chunk, not as a block update. It then sets each of them on its own at slot(n), in chunks
-// the client holds, logging each as RIFTAL_PLACED for the block update BDS sends of it. Air
-// is set last, over slot 0, since setting it in air changes nothing. One chat line,
-// RIFTAL_DONE or RIFTAL_ERROR, then ends the session. Its RIFTAL_ log lines go to bds.log,
-// which run.sh copies to /out/placed.log and never prints.
+// In that level again, run by run.sh beside the tracer, it waits for the client to spawn,
+// then sets each of them on its own at slot(n), in chunks the client was sent, logging each
+// as RIFTAL_PLACED for the block update BDS sends of it. Air is set last, over slot 0,
+// since setting it in air changes nothing. One chat line, RIFTAL_DONE or RIFTAL_ERROR,
+// then ends the session. Its RIFTAL_ log lines go to bds.log, which run.sh copies to
+// /out/placed.log and never prints.
 const NAME = 'riftal:blocks';
 const LEFTOVER = { x: 16, y: 260, z: -48 };
-// tools/bds/tracer.js's SIGNAL.
-const SIGNAL = 8;
 const api = { resolve: (id, states) => BlockPermutation.resolve(id, states), values: (name) => BlockStates.get(name).validValues };
 const key = (p) => `${p.type.id}${JSON.stringify(p.getAllStates())}`;
 const log = (kind, v) => console.log(`RIFTAL_${kind} ${JSON.stringify(v)}`);
@@ -115,11 +110,5 @@ world.afterEvents.worldLoad.subscribe(() => {
 		end('RIFTAL_ERROR');
 	};
 	if (!structure) save(dim).catch(fail);
-	else {
-		const wait = system.runInterval(() => {
-			if (!world.getAllPlayers().some((p) => p.selectedSlotIndex === SIGNAL)) return;
-			system.clearRun(wait);
-			place(dim, structure).then(() => end('RIFTAL_DONE'), fail);
-		});
-	}
+	else world.afterEvents.playerSpawn.subscribe(({ initialSpawn }) => initialSpawn && place(dim, structure).then(() => end('RIFTAL_DONE'), fail));
 });

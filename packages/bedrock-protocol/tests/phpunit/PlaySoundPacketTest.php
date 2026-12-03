@@ -70,24 +70,38 @@ final class PlaySoundPacketTest extends TestCase{
 	}
 
 	public function testAudioContentConcurrentMusicName() : void{
-		$bytes = "\xe7\x02\x01m\x01c\x0fconcurrentmusic" . self::PAYLOAD_HEAD . "\x00\x01\x00\x00\x00\x3f\x00";
-		$packet = ClientboundPlayAudioContentPacket::create("m", "c", AudioContentPlaybackType::CONCURRENT_MUSIC, self::packet(null, 0.5));
+		$bytes = "\xe7\x02\x01m\x01c\x0fconcurrentmusic" . self::PAYLOAD_HEAD . "\x00\x01\x00\x00\x00\x3f\x00\x00\x00\x00\x00";
+		$packet = ClientboundPlayAudioContentPacket::create("m", "c", AudioContentPlaybackType::CONCURRENT_MUSIC, self::packet(null, 0.5), 0.0);
 		self::assertSame($bytes, self::encode($packet));
 
 		$decoded = new ClientboundPlayAudioContentPacket();
 		$decoded->decode(new ByteBufferReader($bytes));
 		self::assertSame(AudioContentPlaybackType::CONCURRENT_MUSIC, $decoded->getPlaybackType());
 		self::assertSame(0.5, $decoded->getPlaySound()->startDelaySeconds);
+		self::assertSame(0.0, $decoded->getFadeOutSeconds());
 	}
 
 	public function testAudioContentCarriesAttachOptions() : void{
-		$bytes = "\xe7\x02\x01m\x01c\x05music" . self::PAYLOAD_HEAD . "\x00\x00" . self::ATTACH_BYTES;
-		$packet = ClientboundPlayAudioContentPacket::create("m", "c", AudioContentPlaybackType::MUSIC, self::packet(null, null, self::ACTOR_RUNTIME_ID));
+		$bytes = "\xe7\x02\x01m\x01c\x05music" . self::PAYLOAD_HEAD . "\x00\x00" . self::ATTACH_BYTES . "\x00\x00\x00\x00";
+		$packet = ClientboundPlayAudioContentPacket::create("m", "c", AudioContentPlaybackType::MUSIC, self::packet(null, null, self::ACTOR_RUNTIME_ID), 0.0);
 		self::assertSame($bytes, self::encode($packet));
 
 		$decoded = new ClientboundPlayAudioContentPacket();
 		$decoded->decode(new ByteBufferReader($bytes));
 		self::assertSame(self::ACTOR_RUNTIME_ID, $decoded->getPlaySound()->attachToActorRuntimeId);
+	}
+
+	public function testAudioContentFadeOutFollowsThePlaySoundPayload() : void{
+		$bytes = "\xe7\x02\x01m\x01c\x05music" . self::PAYLOAD_HEAD . "\x01\x00\x00\x80\x3e\x00" . self::ATTACH_BYTES . "\x00\x00\xc0\x3f";
+		$packet = ClientboundPlayAudioContentPacket::create("m", "c", AudioContentPlaybackType::MUSIC, self::packet(0.25, null, self::ACTOR_RUNTIME_ID), 1.5);
+		self::assertSame($bytes, self::encode($packet));
+
+		$decoded = new ClientboundPlayAudioContentPacket();
+		$decoded->decode(new ByteBufferReader($bytes));
+		self::assertSame(0.25, $decoded->getPlaySound()->playbackPositionSeconds);
+		self::assertNull($decoded->getPlaySound()->startDelaySeconds);
+		self::assertSame(self::ACTOR_RUNTIME_ID, $decoded->getPlaySound()->attachToActorRuntimeId);
+		self::assertSame(1.5, $decoded->getFadeOutSeconds());
 	}
 
 	public function testAudioContentPlaybackTypeIsTheLowercasedLabel() : void{

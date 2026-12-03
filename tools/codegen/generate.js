@@ -338,7 +338,9 @@ class Generator {
 		const sorted = ordered ? [...props].sort((a, b) => a[1]['x-ordinal-index'] - b[1]['x-ordinal-index']) : props;
 		const out = { list: [], todos: [] };
 		for (const [field, prop] of sorted) {
-			const optional = !required.has(field);
+			// Mojang leaves a field with a default out of required, yet it is always on the
+			// wire, as the package's TextPacket, AnimatePacket and CommandOriginData read it.
+			const optional = !required.has(field) && !('default' in prop);
 			let type = this.resolve(prop, { ...ctx, field });
 			if (optional && type.embedded) type = todoType(this.note(`${ctx.owner}.${field}`, 'an optional embedded packet'));
 			out.list.push({ field, name: camel(field), type, optional });

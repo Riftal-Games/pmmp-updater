@@ -115,6 +115,15 @@ async function place(dim, structure) {
 		}
 	})());
 	await system.waitTicks(20);
+	// BDS stores a growing plant set at age 0 at a random age, and sends that state's ID, so
+	// each slot is read back and RIFTAL_CHANGED names a state BDS holds otherwise.
+	await job((function* () {
+		for (const [i, [, p]] of from.filter(([, q]) => q.type.id !== 'minecraft:air').entries()) {
+			const held = key(dim.getBlock(slot(i)).permutation);
+			if (held !== key(p)) log('CHANGED', { at: slot(i), key: key(p), held });
+			yield;
+		}
+	})());
 	from.filter(([, p]) => p.type.id === 'minecraft:air').forEach((f) => put(slot(0), f));
 	log('PLACED_ALL', { placed: from.length });
 	dim.runCommand(`tickingarea remove ${TICKING}`);

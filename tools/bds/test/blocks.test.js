@@ -65,19 +65,20 @@ test('the pack sends its one chat line only through end, which sends at most onc
 // main.js against a stand-in for @minecraft/server: a level holding a saved structure of
 // one fixture block, with the events, queued runs and command registry the test drives.
 // getBlock reads nothing at a position `unloaded` holds, and `trail` lists in order each
-// command the pack runs, each read that found no block and each block it sets.
+// command the pack runs, each read that found no block and each block it sets, which a later
+// read finds as hold gives it.
 let runs = 0;
-async function packRun(source, unloaded = () => false) {
+async function packRun(source, unloaded = () => false, hold = (p) => p) {
 	const [placed, said, queued, events, commands, logged, trail] = [[], [], [], {}, [], [], []];
 	const air = { type: { id: 'minecraft:air' }, getAllStates: () => ({}) };
 	const stone = { type: { id: 'fixture:stone' }, getAllStates: () => ({}) };
-	const n = ++runs;
+	const [n, blocks] = [++runs, new Map()];
 	const getBlock = (at) => {
 		if (unloaded(at)) {
 			trail.push(`unloaded ${at.x},${at.y},${at.z}`);
 			return undefined;
 		}
-		return { permutation: air, setPermutation: (p) => { trail.push(`set ${p.type.id}`); placed.push([at, p.type.id]); } };
+		return { permutation: blocks.get(JSON.stringify(at)) ?? air, setPermutation: (p) => { trail.push(`set ${p.type.id}`); placed.push([at, p.type.id]); blocks.set(JSON.stringify(at), hold(p)); } };
 	};
 	globalThis[`riftalPack${n}`] = {
 		console: { log: (s) => logged.push(s) },
@@ -154,6 +155,17 @@ test('the pack keeps every chunk it touches ticking, sets nothing until each has
 	const never = await started((at) => at.x === 48 && at.y === 260 && at.z === 32);
 	assert.deepEqual([never.trail[0], never.trail.slice(1).every((s) => s === 'unloaded 48,260,32'), never.trail.length, never.placed, never.said], [add, true, 242, [], ['RIFTAL_ERROR']]);
 	assert.deepEqual(never.logged, ['RIFTAL_ERROR {"name":"Error","message":"Error: chunk 3,2 never loaded"}']);
+});
+
+test('once every block is set, the pack names each that BDS holds in a state other than the one set', async () => {
+	const aged = { type: { id: 'fixture:stone' }, getAllStates: () => ({ age: 7 }) };
+	for (const [hold, changed] of [[undefined, []], [() => aged, ['RIFTAL_CHANGED {"at":{"x":16,"y":264,"z":-32},"key":"fixture:stone{}","held":"fixture:stone{\\"age\\":7}"}']]]) {
+		const p = await packRun(MAIN, undefined, hold);
+		p.events.worldLoad();
+		p.commands[0][1]({});
+		await p.settle();
+		assert.deepEqual([p.logged.filter((s) => s.startsWith('RIFTAL_CHANGED')), p.said], [changed, ['RIFTAL_DONE']]);
+	}
 });
 
 test('the pack\'s @minecraft/server is 2.1.0, the first stable version with CustomCommandRegistry', () => {

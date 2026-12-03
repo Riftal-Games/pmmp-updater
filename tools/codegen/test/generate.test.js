@@ -431,6 +431,7 @@ const PACKAGE_NAME_ENUMS = {
 	CommandPermissionLevel: 'types/command/CommandPermissions.php',
 	persona__PieceType: 'types/skin/PersonaSkinPieceType.php',
 	AudioContentPlaybackType: 'types/sound/AudioContentPlaybackType.php',
+	MusicPlaybackState: 'types/sound/MusicPlaybackState.php',
 };
 
 function refsByName(node, stem, out = []) {

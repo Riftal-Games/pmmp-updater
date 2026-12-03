@@ -27,6 +27,7 @@ use Ramsey\Uuid\Uuid;
 final class ClientboundPackSettingsRemotePackCatalogPacketTest extends TestCase{
 
 	private const UUID = "00112233-4455-6677-8899-aabbccddeeff";
+	private const UUID_B = "ffeeddcc-bbaa-9988-7766-554433221100";
 
 	private const SETTINGS_VALUES = "\x04"
 		. "\x03p:f\x00\x00\x00\x20\x40"
@@ -36,13 +37,23 @@ final class ClientboundPackSettingsRemotePackCatalogPacketTest extends TestCase{
 
 	private const LOCALIZATION = "\x01k\x02\x05en_US\x02Hi\x05de_DE\x05Hallo";
 
-	private const BYTES = "\xf0\x02\x01"
+	//IsMarketplaceItem, IsPlatformLocked and IsAddon are true, false, true in the first pack and
+	//false, true, true in the second, so a swap of any two of the three changes the bytes
+	private const BYTES = "\xf0\x02\x02"
 		. "\x77\x66\x55\x44\x33\x22\x11\x00\xff\xee\xdd\xcc\xbb\xaa\x99\x88"
 		. "\x051.0.0\x01c\x01N\x01D"
 		. "\x01\x00\x01"
 		. "\x01\x02\x06toggle\x03p:t\x01T\x01"
 		. self::SETTINGS_VALUES
-		. "\x01" . self::LOCALIZATION;
+		. "\x01" . self::LOCALIZATION
+		. "\x88\x99\xaa\xbb\xcc\xdd\xee\xff\x00\x11\x22\x33\x44\x55\x66\x77"
+		. "\x052.0.0\x00\x01M\x00"
+		. "\x00\x01\x01"
+		. "\x00\x00\x00";
+
+	private static function packB() : RemotePackSettingsPack{
+		return new RemotePackSettingsPack(Uuid::fromString(self::UUID_B), "2.0.0", "", "M", "", false, true, true, [], [], []);
+	}
 
 	private static function pack() : RemotePackSettingsPack{
 		return new RemotePackSettingsPack(
@@ -81,7 +92,7 @@ final class ClientboundPackSettingsRemotePackCatalogPacketTest extends TestCase{
 
 	public function testEncode() : void{
 		$out = new ByteBufferWriter();
-		ClientboundPackSettingsRemotePackCatalogPacket::create([self::pack()])->encode($out);
+		ClientboundPackSettingsRemotePackCatalogPacket::create([self::pack(), self::packB()])->encode($out);
 		self::assertSame(self::BYTES, $out->getData());
 	}
 
@@ -93,14 +104,19 @@ final class ClientboundPackSettingsRemotePackCatalogPacketTest extends TestCase{
 		$decoded->decode($in);
 		self::assertSame(0, $in->getUnreadLength());
 
-		self::assertCount(1, $decoded->getPacks());
-		$pack = $decoded->getPacks()[0];
+		self::assertCount(2, $decoded->getPacks());
+		[$pack, $packB] = $decoded->getPacks();
 		self::assertSame(self::UUID, $pack->getPackId()->toString());
 		self::assertSame(["1.0.0", "c", "N", "D"], [$pack->getPackVersion(), $pack->getContentId(), $pack->getName(), $pack->getDescription()]);
 		self::assertSame([true, false, true], [$pack->isMarketplaceItem(), $pack->isPlatformLocked(), $pack->isAddon()]);
 		self::assertEquals([new ToggleSetting("p:t", "T", true)], $pack->getSettingsDef());
 		self::assertSame(self::pack()->getSettingsValues(), $pack->getSettingsValues());
 		self::assertEquals(self::pack()->getLocalizationKeys(), $pack->getLocalizationKeys());
+
+		self::assertSame(self::UUID_B, $packB->getPackId()->toString());
+		self::assertSame(["2.0.0", "", "M", ""], [$packB->getPackVersion(), $packB->getContentId(), $packB->getName(), $packB->getDescription()]);
+		self::assertSame([false, true, true], [$packB->isMarketplaceItem(), $packB->isPlatformLocked(), $packB->isAddon()]);
+		self::assertSame([[], [], []], [$packB->getSettingsDef(), $packB->getSettingsValues(), $packB->getLocalizationKeys()]);
 
 		$out = new ByteBufferWriter();
 		$decoded->encode($out);
@@ -161,5 +177,14 @@ final class ClientboundPackSettingsRemotePackCatalogPacketTest extends TestCase{
 		$out = new ByteBufferWriter();
 		$localization->write($out);
 		self::assertSame(self::LOCALIZATION, $out->getData());
+	}
+
+	public function testLocalizationNumericKeyRoundTrips() : void{
+		$bytes = "\x01k\x01\x017\x01v";
+		$localization = RemotePackSettingsLocalization::read(new ByteBufferReader($bytes));
+
+		$out = new ByteBufferWriter();
+		$localization->write($out);
+		self::assertSame($bytes, $out->getData());
 	}
 }

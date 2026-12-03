@@ -109,8 +109,6 @@ test('as pmmp\'s upgrader applies it, a remapped state matches its own entry bef
 	assert.notEqual(up.apply(schema, pairs[1].old), up.apply({}, pairs[1].now));
 });
 
-// A list of int arrays is the one shape that fails the int-list reading with
-// "indices.forEach is not a function", as run 46805073137 did on a level BDS saved.
 test('block_indices as a list of int arrays or of int lists gives the same blocks, and any other shape is named', () => {
 	const root = fx.tempDir('bds-upgrade-indices');
 	const read = (name, layers) => up.level(leveldb.read(path.join(level(path.join(root, name), OLD, block('fixture:void', {}, 1), layers), 'level', 'db')));

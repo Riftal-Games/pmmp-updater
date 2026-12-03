@@ -134,6 +134,18 @@ test('wire calls follow x-underlying-type and x-serialization-options, and field
 	]);
 });
 
+test('a field left out of required but carrying a default is always on the wire', () => {
+	const fields = {
+		Name: at(0, { type: 'string' }),
+		Fade: at(1, { type: 'number', default: 0.0, 'x-underlying-type': 'float' }),
+		Maybe: at(2, { type: 'number', 'x-underlying-type': 'float' }),
+	};
+	const s = parse(gen(['ClientboundAlphaPacket'], { ClientboundAlphaPacketPayload: { type: 'object', properties: fields, required: ['Name'] } }).files.get('ClientboundAlphaPacket.php'));
+	assert.deepEqual(s.properties.map((p) => p.type), ['string', 'float', '?float']);
+	assert.deepEqual(s.decode, ['CommonTypes::getString', 'LE::readFloat', 'CommonTypes::readOptional', 'LE::readFloat']);
+	assert.deepEqual(s.encode, ['CommonTypes::putString', 'LE::writeFloat', 'CommonTypes::writeOptional', 'LE::writeFloat']);
+});
+
 test('enums under Enum-as-Value become int-backed enums carrying Mojang binary values, inline ones named after their packet', () => {
 	const r = gen(['ClientboundAlphaPacket']);
 	assert.deepEqual(parse(r.files.get('types/Mode.php')), {
@@ -384,9 +396,9 @@ function tolerate(genShape, handShape) {
 	return { g, h };
 }
 
-// The docs tag our classes for these packets follow. Two of them change in 1.26.70, so the
-// drafts come from the tag the package was brought to, not from the one that added them.
-const PACKAGE_TAG = 'v1.26.70-preview.24';
+// The docs tag our classes for these packets follow. Some of them change after 1.26.60, so
+// the drafts come from the tag the package was brought to, not from the one that added them.
+const PACKAGE_TAG = 'v1.27.0-preview.20';
 
 test('live: codegen redrafts the 8 packets new in 1.26.60 as the hand-written classes, up to the listed differences', { skip: !process.env.RIFTAL_LIVE }, () => {
 	const out = fx.tempDir('codegen-live');
@@ -421,8 +433,8 @@ test('live: codegen redrafts the 8 packets new in 1.26.60 as the hand-written cl
 	}
 });
 
-// Enums the package sends by name, each with the schema it follows, grouped by the docs
-// tag that first carries the schema. Every one is referenced somewhere in its tag without
+// Enums the package sends by name, each with the schema it follows, grouped by a docs tag
+// that carries the schema. Every one is referenced somewhere in its tag without
 // Enum-as-Value, and the package's own values are what codegen's name enums must reproduce.
 const PACKAGE_NAME_ENUMS = {
 	[PACKAGE_TAG]: {
@@ -433,8 +445,6 @@ const PACKAGE_NAME_ENUMS = {
 		persona__PieceType: 'types/skin/PersonaSkinPieceType.php',
 		AudioContentPlaybackType: 'types/sound/AudioContentPlaybackType.php',
 		MusicPlaybackState: 'types/sound/MusicPlaybackState.php',
-	},
-	'v1.27.0-preview.20': {
 		SettingType: 'types/resourcepacks/settings/SettingType.php',
 	},
 };

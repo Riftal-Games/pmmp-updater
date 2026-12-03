@@ -9,6 +9,7 @@
 // blocks-delta.build() places the states and checks items a to d and f. With --control the
 // target is BDS 1.26.63.1, and item e holds only if the result is our file entry for entry.
 //
+// A state the pack read back as another is never kept, whatever BDS sent at its slot.
 // A state counts as kept when every layer 0 update at its slot names one ID. At slot 0,
 // where the pack sets one block and then air, the last update there is air's and the rest
 // the first block's, and fewer than two updates keep neither. An ID two states were sent as
@@ -165,7 +166,6 @@ function sent(dir, dump, now, problems, notKept) {
 	const at = (m, k) => m.get(k) || m.set(k, []).get(k);
 	for (const p of placed) if (!at(slots, pos(p.at)).some(([k]) => k === p.key)) at(slots, pos(p.at)).push([p.key, source(p)]);
 	for (const [x, y, z, id, , layer] of dump.block_updates || []) if (layer === 0) at(updates, pos({ x, y, z })).push(id);
-	// A state the pack read back as another is not kept, whatever BDS sent at its slot.
 	const held = new Map(ls.filter(([k]) => k === 'CHANGED').map(([, v]) => [`${pos(v.at)} ${v.key}`, v.held]));
 	const claims = [];
 	for (const [where, ks] of slots) {
@@ -174,8 +174,8 @@ function sent(dir, dump, now, problems, notKept) {
 		const shares = ks.length === 1 ? [ids] : ids.length < 2 ? [[], []] : [ids.slice(0, -1), ids.slice(-1)];
 		ks.forEach(([k, from], i) => {
 			const s = shares[i];
-			if (held.has(`${where} ${k}`)) notKept.push(`${k} at ${where}: BDS held ${held.get(`${where} ${k}`)} there`);
-			else if (!(s.length && s.every((id) => id === s[0]))) notKept.push(`${k} at ${where}: ${s.length ? `sent as ${[...new Set(s)].join(' and ')}` : 'no update of its own'}`);
+			if (!(s.length && s.every((id) => id === s[0]))) notKept.push(`${k} at ${where}: ${s.length ? `sent as ${[...new Set(s)].join(' and ')}` : 'no update of its own'}`);
+			else if (held.has(`${where} ${k}`)) notKept.push(`${k} at ${where}: BDS held ${held.get(`${where} ${k}`)} there`);
 			else if (!now.at.has(from)) problems.push(`${k} was placed from ${from}, where the level holds no block`);
 			else claims.push([k, now.at.get(from), s[0]]);
 		});

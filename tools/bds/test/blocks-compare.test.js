@@ -209,12 +209,13 @@ test('the control on 1.26.63.1 gives our file back entry for entry, and names ea
 	assert.equal(r.code, 1);
 	assert.match(r.text, /^e, control: MISMATCH, not our file entry for entry \(2\)\n {2}0: got fixture:lamp\[lit=b:0\] v1, ours fixture:air\[\] v1$/m);
 	// Run 47029855173's shape: BDS holds frame 1 where frame 0 was set and sends frame 1's ID
-	// there alone, and frame 1, set where nothing holds it up, breaks.
+	// there alone, and frame 1, set where nothing holds it up, breaks and reads back as air.
 	const grown = setup('1.26.63.1', OLD, { ids: [0, 1, 2, 4, 4, 5], updates: (u) => [...u, [6, 264, 0, 0, 3, 0]] });
-	fs.appendFileSync(path.join(grown.root, '1.26.63.1', 'placed.log'), `\n[INFO] RIFTAL_CHANGED ${JSON.stringify({ at: at(2), key: OLD[3].key, held: OLD[4].key })}`);
+	fs.appendFileSync(path.join(grown.root, '1.26.63.1', 'placed.log'), [[2, 3, 4], [3, 4, 0]].map(([n, k, h]) => `\n[INFO] RIFTAL_CHANGED ${JSON.stringify({ at: at(n), key: OLD[k].key, held: OLD[h].key })}`).join(''));
 	const g = go([...grown.args, '--control', '--dump', path.join(grown.root, 'dump.json')]);
 	assert.equal(g.code, 0, g.text);
-	assert.match(g.text, /^ {2}fixture:frame\{"stability":0\} at 4,264,0: BDS held fixture:frame\{"stability":1\} there$/m);
+	assert.match(g.text, /^ {2}fixture:frame\{"stability":0\} at 4,264,0: BDS held fixture:frame\{"stability":1\} there\n {2}fixture:frame\{"stability":1\} at 6,264,0: sent as 4 and 0$/m);
+	assert.doesNotMatch(g.text, /at 6,264,0: BDS held/);
 	// Every state in our order with a to d holding, but each at another version.
 	const bumped = setup('1.26.63.1', OLD.map((s) => ({ ...s, c: s.c.map(([k, t, v]) => [k, t, k === 'version' ? 2 : v]) })));
 	const v = go([...bumped.args, '--control', '--dump', path.join(bumped.root, 'dump.json')]);

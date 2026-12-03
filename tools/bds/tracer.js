@@ -12,9 +12,10 @@
 //   [--transport nethernet|raknet] [--blocks]
 // With --blocks, for blocks-pack, it asks for a chunk radius of RADIUS and for every
 // sub-chunk of each chunk sent, says it is initialised once all are answered and QUIET ms
-// pass without a join packet, and ends 2 s after the pack's chat line naming RIFTAL_. The
-// session passes only if that is the capture's one RIFTAL_ line and names RIFTAL_DONE,
-// every sub-chunk was answered and SetLocalPlayerAsInitialized was sent.
+// pass without a join packet, then runs the pack's command START, its start, and ends 2 s
+// after the pack's chat line naming RIFTAL_. The session passes only if that is the
+// capture's one RIFTAL_ line, names RIFTAL_DONE and came after the command, every sub-chunk
+// was answered and SetLocalPlayerAsInitialized was sent.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -35,6 +36,8 @@ const RADIUS = 6;
 const QUIET = 5000;
 // The overworld's sub-chunks, y -4 to 19.
 const SUB_CHUNKS = 24;
+// The custom command blocks-pack's main.js registers, which starts it setting blocks.
+const START = 'riftal:start';
 
 function varint(n) {
 	const out = [];
@@ -52,6 +55,17 @@ function readVarint(buf, at) {
 		if (!(b & 0x80)) return [v, at];
 	}
 	throw new Error('varint longer than 5 bytes');
+}
+
+function readVarlong(buf, at) {
+	let v = 0n;
+	for (let shift = 0n; shift < 70n; shift += 7n) {
+		if (at >= buf.length) throw new Error('varint runs past the end');
+		const b = buf[at++];
+		v |= BigInt(b & 0x7f) << shift;
+		if (!(b & 0x80)) return [v, at];
+	}
+	throw new Error('varlong longer than 10 bytes');
 }
 
 const u32 = (n, le) => { const b = Buffer.alloc(4); b[le ? 'writeUInt32LE' : 'writeUInt32BE'](n); return b; };
@@ -153,6 +167,7 @@ function sessionKey(token, privateKey) {
 function blocksProblems(records, ids, blocks) {
 	const kinds = records.filter((r) => r.id === ids.TextPacket).map((r) => [...new Set(r.packet.toString('latin1').match(/RIFTAL_[A-Z_]*/g) || [])]).filter((k) => k.length);
 	const out = [];
+	if (blocks.early) out.push('blocks-pack sent a RIFTAL_ chat line before the tracer ran its start command');
 	if (kinds.length > 1 || (kinds[0] || []).length > 1) out.push(`${kinds.flat().length} RIFTAL_ chat lines from blocks-pack, not one`);
 	else if (kinds.length && kinds[0][0] !== 'RIFTAL_DONE') out.push(`blocks-pack ended on ${kinds[0][0]}`);
 	if (blocks.pending > 0) out.push(`${blocks.pending} sub-chunks unanswered`);
@@ -183,6 +198,32 @@ function subChunkRequest(ids, chunk) {
 // flag, the dimension and the base position.
 const subChunkCount = (p) => readVarint(p, readVarint(p, 1)[1] + 12)[0];
 
+const string = (s) => Buffer.concat([varint(Buffer.byteLength(s)), Buffer.from(s)]);
+
+// A CommandRequestPacket running /START as the player, laid out as packages/bedrock-protocol's
+// CommandRequestPacket and CommonTypes::putCommandOriginData write it: the origin type
+// player, a UUID BDS echoes in its answer, an empty request ID, the actor unique ID as a
+// little-endian int64, not internal, then CurrentCmdVersion's Latest as its lowercased name,
+// the package's encoding of such an enum (docs/versions/1.26.70.md, "Encoding conventions").
+function startCommand(ids, uuid, unique) {
+	const actor = Buffer.alloc(8);
+	actor.writeBigInt64LE(unique);
+	return Buffer.concat([varint(ids.CommandRequestPacket), string(`/${START}`), string('player'), uuid, string(''), actor, Buffer.from([0]), string('latest')]);
+}
+
+// The success count of a CommandOutputPacket payload, as packages/bedrock-protocol's
+// CommandOutputPacket reads it, if its origin carries `uuid`: after the origin's type, UUID,
+// request ID and actor unique ID comes the output type, then the count as a u32 LE.
+function commandSuccess(payload, uuid) {
+	const skip = (at) => {
+		const [length, start] = readVarint(payload, at);
+		return start + length;
+	};
+	const at = skip(0);
+	if (!payload.subarray(at, at + 16).equals(uuid)) return undefined;
+	return payload.readUInt32LE(skip(skip(at + 16) + 8));
+}
+
 function parseArgs(args) {
 	const { values: v } = util.parseArgs({ args, strict: true, options: { 'protocol-info': { type: 'string' }, out: { type: 'string' }, port: { type: 'string', default: '19132' }, deadline: { type: 'string', default: '90' }, transport: { type: 'string', default: 'nethernet' }, blocks: { type: 'boolean', default: false } } });
 	if (!v['protocol-info'] || !v.out) throw new Error('--protocol-info and --out are required');
@@ -200,7 +241,7 @@ function trace(a, log, transport) {
 	const state = { compressed: false, cipher: null };
 	const records = [];
 	const wanted = () => WANTED.every((n) => records.some((r) => r.id === ids[n]));
-	const blocks = { pending: 0, spawned: false, initialised: false, done: false, quiet: null, runtime: 0 };
+	const blocks = { pending: 0, spawned: false, initialised: false, started: false, early: false, answered: false, done: false, quiet: null, unique: 0n, runtime: 0, uuid: crypto.randomBytes(16), answer: undefined };
 	// Every packet that can change whether --blocks is ready to say it is initialised.
 	const join = new Set([ids.LevelChunkPacket, ids.SubChunkPacket, ids.PlayStatusPacket, ...WANTED.map((n) => ids[n])]);
 	const link = transport || (a.transport === 'raknet' ? raknet.transport(a.port) : nethernet.transport({ port: a.port, info, keys, log }));
@@ -218,6 +259,9 @@ function trace(a, log, transport) {
 			const missing = WANTED.filter((n) => !records.some((r) => r.id === ids[n]));
 			if (a.blocks && !blocks.done) missing.push('blocks-pack\'s RIFTAL_ chat line');
 			const wrong = [...(missing.length ? [`missing ${missing.join(', ')}`] : []), ...(a.blocks ? blocksProblems(records, ids, blocks) : [])];
+			// Some commands get no CommandOutputPacket, so BDS's answer only explains a failure,
+			// and one the pack answered after the command shows the command ran.
+			if (wrong.length && blocks.started && !blocks.answered) wrong.push(blocks.answer === undefined ? 'no CommandOutputPacket answered the start command' : `BDS answered the start command with success count ${blocks.answer}`);
 			if (error || wrong.length) log(`tracer: ${error ? error.message : wrong.join('; ')}`);
 			resolve(error || wrong.length ? 1 : 0);
 		};
@@ -227,6 +271,7 @@ function trace(a, log, transport) {
 			records.push({ id, packet });
 			const payload = packet.subarray(readVarint(packet, 0)[1]);
 			if (id === ids.PlayStatusPacket && payload.readUInt32BE(0) === 3) blocks.spawned = true;
+			if (a.blocks && id === ids.TextPacket && packet.includes('RIFTAL_')) blocks[blocks.started ? 'answered' : 'early'] = true;
 			if (id === ids.NetworkSettingsPacket) {
 				state.compressed = true;
 				game(loginPacket(ids, info, keys, a.port));
@@ -243,9 +288,9 @@ function trace(a, log, transport) {
 				const [ordinal, value] = id === ids.ResourcePacksInfoPacket ? [2, 'downloadingfinished'] : [3, 'resourcepackstackfinished'];
 				game(Buffer.concat([varint(ids.ResourcePackClientResponsePacket), varint(ordinal), varint(value.length), Buffer.from(value)]));
 			} else if (a.blocks && id === ids.StartGamePacket) {
-				// The actor runtime ID follows the actor unique ID, a varlong skipped here.
-				let at = 0;
-				while (payload[at++] & 0x80);
+				// The actor unique ID, a zigzag varlong, then the actor runtime ID.
+				const [unique, at] = readVarlong(payload, 0);
+				blocks.unique = (unique >> 1n) ^ -(unique & 1n);
 				blocks.runtime = readVarint(payload, at)[0];
 				game(Buffer.concat([varint(ids.RequestChunkRadiusPacket), varint(2 * RADIUS), Buffer.from([RADIUS])]));
 			} else if (a.blocks && id === ids.LevelChunkPacket) {
@@ -256,6 +301,12 @@ function trace(a, log, transport) {
 			} else if (a.blocks && id === ids.TextPacket && packet.includes('RIFTAL_') && !blocks.done) {
 				blocks.done = true;
 				setTimeout(() => finish(), 2000);
+			} else if (a.blocks && id === ids.CommandOutputPacket && blocks.started) {
+				try {
+					blocks.answer = commandSuccess(payload, blocks.uuid) ?? blocks.answer;
+				} catch {
+					blocks.answer ??= 'unreadable';
+				}
 			}
 			if (!a.blocks && wanted()) setTimeout(() => finish(), 2000);
 			if (a.blocks && !blocks.initialised && join.has(id)) {
@@ -264,6 +315,8 @@ function trace(a, log, transport) {
 					if (!blocks.spawned || blocks.pending > 0 || !wanted()) return;
 					blocks.initialised = true;
 					game(Buffer.concat([varint(ids.SetLocalPlayerAsInitializedPacket), varint(blocks.runtime)]));
+					blocks.started = true;
+					game(startCommand(ids, blocks.uuid, blocks.unique));
 				}, a.quiet || QUIET);
 			}
 		};
@@ -275,4 +328,4 @@ function trace(a, log, transport) {
 
 if (require.main === module) trace(parseArgs(process.argv.slice(2)), (s) => process.stdout.write(`${s}\n`)).then((code) => { process.exitCode = code; });
 
-module.exports = { WANTED, varint, readVarint, Cipher, encodeBatch, decodeBatch, makeKeys, jwt, loginPacket, sessionKey, encodeCapture, blocksProblems, subChunkRequest, subChunkCount, parseArgs, trace };
+module.exports = { WANTED, START, varint, readVarint, readVarlong, Cipher, encodeBatch, decodeBatch, makeKeys, jwt, loginPacket, sessionKey, encodeCapture, blocksProblems, subChunkRequest, subChunkCount, startCommand, commandSuccess, parseArgs, trace };

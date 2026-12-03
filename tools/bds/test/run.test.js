@@ -44,6 +44,37 @@ test('run.sh, after Server started, dumps each socket with its peer, then stops 
 	assert.deepEqual(['', 'grep() { false; }', 'timeout() { [ "$*" = "5 bash -c : >/dev/tcp/1.1.1.1/443" ]; }', 'timeout() { [ "$*" = "10 getent ahosts example.com" ]; }'].map((s) => [p3(s).status, p3(s).stdout]), [[0, 'session\n'], [1, 'kill %1\n'], [1, 'kill %1\n'], [1, 'kill %1\n']]);
 });
 
+test('run.sh names the pack\'s errors only when a blocks session fails, once placed.log is written', () => {
+	const lines = RUN.split('\n');
+	const at = lines.indexOf('[ -z "$blocks" ] || [ "$status" = 0 ] || pack_errors /out/placed.log');
+	assert.ok(at > 0 && lines[at - 1].endsWith('>/out/placed.log || status=1') && lines[at + 1] === 'bds_log');
+	assert.equal(RUN.match(/^[^#\n]*pack_errors /gm).length, 1);
+});
+
+test('pack_errors prints of the first three RIFTAL_ERROR lines only the error\'s name and the chunk never loaded', { skip: process.platform === 'win32' && 'bash needs a POSIX shell' }, () => {
+	const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'run-pack-errors-'));
+	const err = (v) => `[2026-12-01 10:00:00:000 INFO] [Scripting] RIFTAL_ERROR ${JSON.stringify(v)}`;
+	fs.writeFileSync(path.join(dir, 'placed.log'), [
+		'[INFO] RIFTAL_PLACED {"at":{"x":16,"y":264,"z":-32},"key":"fixture:secret{}"}',
+		err({ name: 'Error', message: 'Error: chunk 3,-2 never loaded' }),
+		err({ name: 'LocationInUnloadedChunkError', message: 'fixture:secret at 16,264,-32 "name":"Fake"' }),
+		err({ name: 'bad name; rm', message: 'fixture:secret' }),
+		err({ name: 'Error', message: 'chunk 9,9 never loaded' }),
+		'RIFTAL_ERROR',
+	].join('\n'));
+	const fn = RUN.slice(RUN.indexOf('pack_errors() {'), RUN.indexOf('\n}\n', RUN.indexOf('pack_errors() {')) + 2);
+	const r = spawnSync('bash', ['-c', `set -euo pipefail; ${fn}\npack_errors "$1"; pack_errors "$1/none"; echo ok`, '_', path.join(dir, 'placed.log')], { encoding: 'utf8' });
+	assert.equal(r.stdout, 'ok\n');
+	assert.equal(r.stderr.replace(/^grep: .*\n/m, ''), [
+		"== the pack's errors, their names and chunks only",
+		'"name":"Error"',
+		'chunk 3,-2 never loaded',
+		'"name":"LocationInUnloadedChunkError"',
+		"== the pack's errors, their names and chunks only",
+		'',
+	].join('\n'));
+});
+
 test('run.sh parses', { skip: process.platform === 'win32' && 'bash -n needs a POSIX shell' }, () => {
 	assert.equal(spawnSync('bash', ['-n', SCRIPT]).status, 0);
 });

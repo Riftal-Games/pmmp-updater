@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 'use strict';
 
-// Decodes a capture.bin with decode.php, our packages/bedrock-protocol in a PHP container
-// with no network, and compares the BedrockData files ADR 002 sources from packets with
-// packages/bedrock-data. Each block network ID in CreativeContentPacket and
-// CraftingDataPacket becomes one of our states by the rule StartGamePacket puts in force:
-// a hash is matched with FNV-1a 32 of each state's little-endian NBT, a sequential ID is
-// taken as its index. An ID that names no state of the item's own block, and any other
+// Decodes a capture.bin with decode.php, our packages/bedrock-protocol or the package
+// --protocol-dir names, in a PHP container with no network, and compares the BedrockData
+// files ADR 002 sources from packets with packages/bedrock-data. Each block network ID in
+// CreativeContentPacket and CraftingDataPacket becomes one of our states by the rule
+// StartGamePacket puts in force: a hash is matched with FNV-1a 32 of each state's
+// little-endian NBT, a sequential ID is taken as its index. An ID that names no state of the item's own block, and any other
 // difference, is a MISMATCH and exits 1. Run it where docker is local, as inspect.js says.
 // Usage: node tools/bds/decode.js (--capture <capture.bin> | --dump <json>) [--image <image>]
-//   [--docker <command>] [--data-dir <dir>] [--save-dump <json>]
+//   [--docker <command>] [--data-dir <dir>] [--protocol-dir <dir>] [--save-dump <json>]
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -24,6 +24,7 @@ const pkg = require('../lib/packages');
 const IMAGE = 'local-pocketmine-mp:latest';
 const AUTOLOAD = 'phar:///opt/pocketmine/PocketMine-MP.phar/vendor/autoload.php';
 const CATEGORIES = { 1: 'construction', 2: 'nature', 3: 'equipment', 4: 'items' };
+const PROTOCOL_DIR = path.join(pkg.REPO, 'packages', 'bedrock-protocol');
 
 const leString = (s) => { const b = Buffer.from(s); return Buffer.concat([Buffer.from([b.length & 0xff, b.length >> 8]), b]); };
 const leTag = (t, k, payload) => Buffer.concat([Buffer.from([t]), leString(k), payload]);
@@ -225,29 +226,46 @@ function render(r, header, d) {
 	return [...lines, r.match ? 'MATCH' : 'MISMATCH'].join('\n');
 }
 
-function dockerArgs(capture, image) {
+// The image's php.ini sets display_errors=1, which the CLI prints to stdout, where the JSON
+// goes. So PHP's errors go to stderr, once, and a throwable's frames name no argument value.
+const PHP_INI = ['display_errors=stderr', 'log_errors=0', 'zend.exception_ignore_args=1'];
+
+function dockerArgs(capture, image, protocolDir = PROTOCOL_DIR) {
 	return [
 		'run', '--rm', '--init', '--name', `riftal_smoke_bds_decode_${process.pid}`, '--network', 'none', '-m', '1g', '--cpus', '1', '--entrypoint', 'php',
-		'-v', `${path.join(pkg.REPO, 'packages', 'bedrock-protocol')}:/protocol:ro`, '-v', `${path.join(__dirname, 'decode.php')}:/tool/decode.php:ro`, '-v', `${path.resolve(capture)}:/capture.bin:ro`,
-		image, '-d', 'memory_limit=1G', '/tool/decode.php', AUTOLOAD, '/protocol', '/capture.bin',
+		'-v', `${path.resolve(protocolDir)}:/protocol:ro`, '-v', `${path.join(__dirname, 'decode.php')}:/tool/decode.php:ro`, '-v', `${path.resolve(capture)}:/capture.bin:ro`,
+		image, '-d', 'memory_limit=1G', ...PHP_INI.flatMap((s) => ['-d', s]), '/tool/decode.php', AUTOLOAD, '/protocol', '/capture.bin',
 	];
 }
 
+// The lines of decode.php's stderr that say why it stopped: PHP's own error lines, at most
+// 4, then at most 8 frames of a throwable's trace, each printable ASCII and at most 240
+// characters. Any other line could carry the capture's bytes, so none reaches the log.
+function phpErrors(stderr) {
+	const lines = String(stderr || '').split('\n').map((l) => l.replace(/[^\x20-\x7e]/g, '?').trimEnd().slice(0, 240));
+	const errors = lines.filter((l) => /^(?:PHP )?(?:Fatal error|Recoverable fatal error|Parse error|Warning|Notice|Deprecated): /.test(l));
+	return [...errors.slice(-4), ...lines.filter((l) => /^#\d+ /.test(l)).slice(0, 8)];
+}
+
 function parseArgs(args) {
-	const { values: v } = util.parseArgs({ args, strict: true, options: { capture: { type: 'string' }, dump: { type: 'string' }, image: { type: 'string', default: IMAGE }, docker: { type: 'string', default: 'docker' }, 'data-dir': { type: 'string', default: path.join(pkg.REPO, 'packages', 'bedrock-data') }, 'save-dump': { type: 'string' } } });
+	const { values: v } = util.parseArgs({ args, strict: true, options: { capture: { type: 'string' }, dump: { type: 'string' }, image: { type: 'string', default: IMAGE }, docker: { type: 'string', default: 'docker' }, 'data-dir': { type: 'string', default: path.join(pkg.REPO, 'packages', 'bedrock-data') }, 'protocol-dir': { type: 'string', default: PROTOCOL_DIR }, 'save-dump': { type: 'string' } } });
 	if (!v.capture === !v.dump) throw new Error('give exactly one of --capture and --dump');
 	return v;
 }
 
 // decode.php's JSON for a capture, and the ID of the image it ran in.
-function decodeCapture(capture, tag, docker, run = spawnSync) {
+function decodeCapture(capture, tag, docker, run = spawnSync, protocolDir = PROTOCOL_DIR) {
 	const id = run(docker, ['image', 'inspect', '--format', '{{.Id}}', tag], { encoding: 'utf8' });
 	if (id.error || id.status !== 0 || !id.stdout.trim()) throw id.error || new Error(`no image ${tag}`);
-	const args = dockerArgs(capture, id.stdout.trim());
-	const r = run('timeout', ['--kill-after=10', '300', docker, ...args], { encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'inherit'] });
+	const args = dockerArgs(capture, id.stdout.trim(), protocolDir);
+	const r = run('timeout', ['--kill-after=10', '300', docker, ...args], { encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'pipe'] });
 	// A forced timeout can kill the docker CLI while the container runs on.
 	run(docker, ['rm', '-f', args[args.indexOf('--name') + 1]], { stdio: 'ignore' });
-	if (r.error || r.status !== 0) throw r.error || new Error(`decode.php exited ${r.status}`);
+	if (r.error) throw r.error;
+	if (r.status !== 0) {
+		const why = phpErrors(r.stderr);
+		throw new Error(`decode.php exited ${r.status}${why.length ? `:\n  ${why.join('\n  ')}` : ', with no PHP error line on its stderr'}`);
+	}
 	return { image: id.stdout.trim(), text: r.stdout };
 }
 
@@ -256,13 +274,14 @@ function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync
 	let text = a.dump && fs.readFileSync(a.dump, 'utf8');
 	let image = '';
 	if (a.capture) {
-		({ image, text } = decodeCapture(a.capture, a.image, a.docker, run));
+		({ image, text } = decodeCapture(a.capture, a.image, a.docker, run, a['protocol-dir']));
 		if (a['save-dump']) fs.writeFileSync(a['save-dump'], text);
 	}
 	const d = JSON.parse(text);
 	const r = compare(d, a['data-dir']);
 	const v = JSON.parse(fs.readFileSync(path.join(a['data-dir'], 'protocol_info.json'), 'utf8')).version;
-	log(render(r, `${a.capture || a.dump}: ${d.records} records, decoded by packages/bedrock-protocol ${d.version} (protocol ${d.protocol})${a.capture ? ` in ${a.image} (${image})` : ''}, against packages/bedrock-data ${v.major}.${v.minor}.${v.patch}.${v.revision} (protocol ${v.protocol_version})`, d));
+	const by = a['protocol-dir'] === PROTOCOL_DIR ? 'packages/bedrock-protocol' : `the package at ${a['protocol-dir']}`;
+	log(render(r, `${a.capture || a.dump}: ${d.records} records, decoded by ${by} ${d.version} (protocol ${d.protocol})${a.capture ? ` in ${a.image} (${image})` : ''}, against packages/bedrock-data ${v.major}.${v.minor}.${v.patch}.${v.revision} (protocol ${v.protocol_version})`, d));
 	return r.match ? 0 : 1;
 }
 
@@ -270,4 +289,4 @@ if (require.main === module) {
 	try { process.exitCode = main(process.argv.slice(2)); } catch (e) { process.stderr.write(`bds decode: ${e.message}\n`); process.exitCode = 2; }
 }
 
-module.exports = { IMAGE, AUTOLOAD, leStates, fnv1a32, blockHash, resolver, itemJson, metaLookup, ingredientJson, phpJson, sortRecipes, recipes, unmatched, derive, diff, leftOut, compare, dockerArgs, decodeCapture, parseArgs, main };
+module.exports = { IMAGE, AUTOLOAD, PROTOCOL_DIR, leStates, fnv1a32, blockHash, resolver, itemJson, metaLookup, ingredientJson, phpJson, sortRecipes, recipes, unmatched, derive, diff, leftOut, compare, dockerArgs, phpErrors, decodeCapture, parseArgs, main };

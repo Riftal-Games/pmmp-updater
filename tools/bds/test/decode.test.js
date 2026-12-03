@@ -212,3 +212,49 @@ test('the decode runs in a throwaway container with no network, the package and 
 	assert.deepEqual(calls.map((c) => c.slice(0, 4)), [['dk', 'image', 'inspect', '--format'], ['timeout', '--kill-after=10', '300', 'dk'], ['dk', 'rm', '-f', name]]);
 	assert.ok(calls[1].includes('sha256:feed') && !calls[1].includes(dec.IMAGE) && lines[0].includes(`in ${dec.IMAGE} (sha256:feed),`));
 });
+
+test('--protocol-dir mounts that package read-only in place of ours, and the report names it', () => {
+	assert.equal(dec.parseArgs(['--dump', 'd.json'])['protocol-dir'], dec.PROTOCOL_DIR);
+	assert.ok(dec.dockerArgs('cap.bin', 'img').includes(`${dec.PROTOCOL_DIR}:/protocol:ro`));
+	const other = path.join(fx.tempDir('bds-decode-protocol'), 'packages', 'bedrock-protocol');
+	const a = dec.dockerArgs('cap.bin', 'img', other);
+	assert.ok(a.includes(`${other}:/protocol:ro`) && !a.some((x) => x.startsWith(`${dec.PROTOCOL_DIR}:`)));
+	const lines = [];
+	const calls = [];
+	const run = (cmd, args) => { calls.push([cmd, ...args]); return { status: 0, stdout: args[0] === 'image' ? 'sha256:feed\n' : JSON.stringify(dump()) }; };
+	assert.equal(dec.main(['--capture', 'cap.bin', '--data-dir', data(), '--protocol-dir', other], (s) => lines.push(s), run), 0);
+	assert.ok(calls[1].includes(`${other}:/protocol:ro`) && !calls[1].some((x) => x.startsWith(`${dec.PROTOCOL_DIR}:`)));
+	assert.ok(lines[0].includes(`, decoded by the package at ${other} `), lines[0]);
+	assert.equal(dec.main(['--capture', 'cap.bin', '--data-dir', data()], (s) => lines.push(s), run), 0);
+	assert.ok(lines[1].includes(', decoded by packages/bedrock-protocol ') && calls[4].includes(`${dec.PROTOCOL_DIR}:/protocol:ro`));
+});
+
+// What PHP prints for an uncaught throwable with display_errors=stderr, between lines a
+// failed decode could hold of the capture's own bytes.
+const FATAL = 'Fatal error: Uncaught RuntimeException: StartGamePacket decodes 10 of its 12 bytes in /tool/decode.php:99';
+const STDERR = ['', 'fixture:secret\x00\x07raw', FATAL, 'Stack trace:', ...Array.from({ length: 20 }, (_, i) => `#${i} /protocol/src/F${i}.php(1): f${i}()`), '  thrown in /tool/decode.php on line 99', ''].join('\n');
+
+test('PHP prints its errors to stderr, once and with no argument values, ahead of decode.php', () => {
+	const a = dec.dockerArgs('cap.bin', 'img');
+	const at = a.indexOf('/tool/decode.php');
+	const ini = a.slice(a.indexOf('img') + 1, at).filter((x) => x !== '-d');
+	assert.deepEqual(ini, ['memory_limit=1G', 'display_errors=stderr', 'log_errors=0', 'zend.exception_ignore_args=1']);
+	assert.ok(a.slice(a.indexOf('img') + 1, at).every((x, i) => (i % 2 === 0 ? x === '-d' : x.includes('='))));
+});
+
+test('a failed decode names PHP\'s error line and the first frames, and no other line of its stderr', () => {
+	const calls = [];
+	const run = (status, stderr) => (cmd, args, opts) => { calls.push(opts); return { status: args[0] === 'image' ? 0 : status, stdout: args[0] === 'image' ? 'sha256:feed\n' : '', stderr }; };
+	let message = '';
+	assert.throws(() => dec.decodeCapture('cap.bin', 'img', 'dk', run(255, STDERR)), (e) => { message = e.message; return true; });
+	const [head, ...rest] = message.split('\n');
+	assert.equal(head, 'decode.php exited 255:');
+	assert.equal(rest[0], `  ${FATAL}`);
+	assert.deepEqual(rest.slice(1), Array.from({ length: 8 }, (_, i) => `  #${i} /protocol/src/F${i}.php(1): f${i}()`));
+	assert.ok(!message.includes('fixture:secret') && !message.includes('Stack trace'));
+	assert.deepEqual(calls[1].stdio, ['ignore', 'pipe', 'pipe']);
+	assert.throws(() => dec.decodeCapture('cap.bin', 'img', 'dk', run(255, '')), /^Error: decode\.php exited 255, with no PHP error line on its stderr$/);
+	const long = dec.phpErrors(`PHP Warning: ${'x'.repeat(400)}é\n`.repeat(6));
+	assert.equal(long.length, 4);
+	assert.ok(long.every((l) => l.length === 240 && /^PHP Warning: x+$/.test(l)));
+});

@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const fx = require('../../test-support/fixtures');
 const up = require('../blocks-upgrade');
+const leveldb = require('../leveldb');
 const pkg = require('../../lib/packages');
 
 // Invented blocks, saved as BDS saves a level. fixture:old_rail is renamed, fixture:frame
@@ -19,6 +20,7 @@ const leValue = (t, v) => {
 	if (t === 3) return u32(v);
 	if (t === 8) return leStr(v);
 	if (t === 9) return Buffer.concat([Buffer.from([v[0]]), u32(v[1].length), ...v[1].map((x) => leValue(v[0], x))]);
+	if (t === 11) return Buffer.concat([u32(v.length), ...v.map(u32)]);
 	return Buffer.concat([...v.map(([k, tt, x]) => Buffer.concat([Buffer.from([tt]), leStr(k), leValue(tt, x)])), Buffer.from([0])]);
 };
 const leRoot = (c) => Buffer.concat([Buffer.from([10]), leStr(''), leValue(10, c)]);
@@ -36,9 +38,9 @@ const NEW = [...UPGRADED, block('fixture:frame', { stability: 0, check: true }, 
 
 // One log file of one write batch: riftal:blocks 2 by 1 by 4, its last two blocks empty, and
 // the leftover row's sub-chunk with fixture:void at its first block and air after it.
-function level(dir, list, leftover) {
+function level(dir, list, leftover, layers = (ix) => [9, [[3, ix], [3, ix.map(() => -1)]]]) {
 	const indices = [...list.keys(), -1, -1];
-	const template = [['size', 9, [3, [2, 1, 4]]], ['structure', 10, [['block_indices', 9, [9, [[3, indices], [3, indices.map(() => -1)]]]],
+	const template = [['size', 9, [3, [2, 1, 4]]], ['structure', 10, [['block_indices', 9, layers(indices)],
 		['palette', 10, [['default', 10, [['block_palette', 9, [10, list.map((s) => s.c)]]]]]]]]];
 	const words = Buffer.concat([Buffer.from([1 << 4]), Buffer.alloc(511)]);
 	const sub = Buffer.concat([Buffer.from([9, 1, 16, 1 << 1]), words, u32(2), leRoot(block('minecraft:air').c), leRoot(leftover.c)]);
@@ -105,6 +107,16 @@ test('as pmmp\'s upgrader applies it, a remapped state matches its own entry bef
 	for (const p of pairs) assert.equal(up.apply(schema, p.old), up.apply({}, p.now));
 	schema.remappedStates['fixture:heart'].reverse();
 	assert.notEqual(up.apply(schema, pairs[1].old), up.apply({}, pairs[1].now));
+});
+
+test('block_indices as a list of int arrays or of int lists gives the same blocks, and any other shape is named', () => {
+	const root = fx.tempDir('bds-upgrade-indices');
+	const read = (name, layers) => up.level(leveldb.read(path.join(level(path.join(root, name), OLD, block('fixture:void', {}, 1), layers), 'level', 'db')));
+	const lists = read('lists');
+	assert.equal(lists.size, OLD.length + 1);
+	assert.deepEqual(read('arrays', (ix) => [11, [ix, ix.map(() => -1)]]), lists);
+	assert.throws(() => read('ints', (ix) => [3, ix]), /block_indices is a list of tag type 3, 8 long, its first entry a number, not/);
+	assert.throws(() => read('empty', () => [0, []]), /block_indices is a list of tag type 0, 0 long, with no first entry, not/);
 });
 
 test('parseArgs takes only the old build, a 1.26.70 build and an --out outside this repository', () => {

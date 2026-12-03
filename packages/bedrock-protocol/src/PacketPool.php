@@ -279,6 +279,7 @@ class PacketPool{
 		$this->registerPacket(new ClientboundMusicPlaybackFailurePacket());
 		$this->registerPacket(new VirtualContainerOpenPacket());
 		$this->registerPacket(new VirtualContainerClosePacket());
+		$this->registerPacket(new ClientboundPackSettingsRemotePackCatalogPacket());
 	}
 
 	public function registerPacket(Packet $packet) : void{

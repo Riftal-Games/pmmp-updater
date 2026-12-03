@@ -997,4 +997,8 @@ trait PacketHandlerDefaultImplTrait{
 	public function handleVirtualContainerClose(VirtualContainerClosePacket $packet) : bool{
 		return false;
 	}
+
+	public function handleClientboundPackSettingsRemotePackCatalog(ClientboundPackSettingsRemotePackCatalogPacket $packet) : bool{
+		return false;
+	}
 }

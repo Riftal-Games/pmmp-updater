@@ -1,0 +1,39 @@
+name: Lesson guard (pull_request)
+
+# pull_request runs this file as it is in the PR's merge commit, so the PR's own copy
+# runs. Its steps check out the base sha and run the base branch's guard, reading the
+# PR's head only as git objects. A fork PR's head is not in that checkout, so the step
+# fails. A PR that touches .github/ can edit this file, so it gets no credit from this
+# check.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lesson-guard-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  bounds:
+    name: lesson bounds
+    runs-on: [self-hosted, linux, riftal]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Judge the diff with the base branch's guard
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          git cat-file -e "$HEAD_SHA^{commit}"
+          node tools/lesson-guard/check.js --base "$BASE_SHA" --head "$HEAD_SHA" --branch "$BRANCH" --labels "$LABELS"

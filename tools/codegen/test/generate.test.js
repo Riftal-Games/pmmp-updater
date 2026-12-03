@@ -421,17 +421,22 @@ test('live: codegen redrafts the 8 packets new in 1.26.60 as the hand-written cl
 	}
 });
 
-// Enums the package sends by name, each with the schema it follows. Every one is
-// referenced somewhere in the tag without Enum-as-Value, and the package's own values
-// are what codegen's name enums must reproduce.
+// Enums the package sends by name, each with the schema it follows, grouped by the docs
+// tag that first carries the schema. Every one is referenced somewhere in its tag without
+// Enum-as-Value, and the package's own values are what codegen's name enums must reproduce.
 const PACKAGE_NAME_ENUMS = {
-	ResourcePackResponse: 'types/ResourcePackClientResponseStatus.php',
-	UpdateType: 'types/OverrideUpdateType.php',
-	ScorePacketEntryAction: 'types/ScorePacketEntryAction.php',
-	CommandPermissionLevel: 'types/command/CommandPermissions.php',
-	persona__PieceType: 'types/skin/PersonaSkinPieceType.php',
-	AudioContentPlaybackType: 'types/sound/AudioContentPlaybackType.php',
-	MusicPlaybackState: 'types/sound/MusicPlaybackState.php',
+	[PACKAGE_TAG]: {
+		ResourcePackResponse: 'types/ResourcePackClientResponseStatus.php',
+		UpdateType: 'types/OverrideUpdateType.php',
+		ScorePacketEntryAction: 'types/ScorePacketEntryAction.php',
+		CommandPermissionLevel: 'types/command/CommandPermissions.php',
+		persona__PieceType: 'types/skin/PersonaSkinPieceType.php',
+		AudioContentPlaybackType: 'types/sound/AudioContentPlaybackType.php',
+		MusicPlaybackState: 'types/sound/MusicPlaybackState.php',
+	},
+	'v1.27.0-preview.20': {
+		SettingType: 'types/resourcepacks/settings/SettingType.php',
+	},
 };
 
 function refsByName(node, stem, out = []) {
@@ -442,23 +447,25 @@ function refsByName(node, stem, out = []) {
 }
 
 test('live: codegen\'s name enums carry the wire names the package sends', { skip: !process.env.RIFTAL_LIVE }, () => {
-	const loaded = docs.loadDocs(docs.checkout(PACKAGE_TAG));
-	const stems = Object.keys(PACKAGE_NAME_ENUMS);
-	for (const stem of stems) {
-		const refs = [...loaded.schemas.values()].flatMap((s) => refsByName(s, stem));
-		assert.ok(refs.some((ref) => !(ref['x-serialization-options'] || []).includes('Enum-as-Value')), `${stem} is sent by name somewhere`);
-	}
-	const probe = 'ClientboundCasingProbePacket';
-	loaded.schemas.set(probe, fx.packet(probe, 9999, loaded.protocol));
-	loaded.schemas.set(`${probe}Payload`, { type: 'object', properties: Object.fromEntries(stems.map((s, i) => [s, at(i, { $ref: `./${s}.json` })])), required: stems });
-	loaded.packets.set(probe, { id: 9999, file: probe, details: null });
-	const r = generate(loaded, [probe]);
-	assert.deepEqual(r.todos, []);
-	const unquote = (v) => v.replace(/^(['"])(.*)\1$/, '$2');
-	for (const [stem, rel] of Object.entries(PACKAGE_NAME_ENUMS)) {
-		const genShape = parse(r.files.get(`types/${className(loaded.schemas.get(stem), stem)}.php`));
-		const handShape = parse(fs.readFileSync(path.join(pkg.PROTOCOL_SRC, ...rel.split('/')), 'utf8'));
-		assert.equal(handShape.backing, 'string', rel);
-		assert.deepEqual(genShape.cases.map((c) => unquote(c.value)), handShape.cases.map((c) => unquote(c.value)), rel);
+	for (const [tag, enums] of Object.entries(PACKAGE_NAME_ENUMS)) {
+		const loaded = docs.loadDocs(docs.checkout(tag));
+		const stems = Object.keys(enums);
+		for (const stem of stems) {
+			const refs = [...loaded.schemas.values()].flatMap((s) => refsByName(s, stem));
+			assert.ok(refs.some((ref) => !(ref['x-serialization-options'] || []).includes('Enum-as-Value')), `${stem} is sent by name somewhere`);
+		}
+		const probe = 'ClientboundCasingProbePacket';
+		loaded.schemas.set(probe, fx.packet(probe, 9999, loaded.protocol));
+		loaded.schemas.set(`${probe}Payload`, { type: 'object', properties: Object.fromEntries(stems.map((s, i) => [s, at(i, { $ref: `./${s}.json` })])), required: stems });
+		loaded.packets.set(probe, { id: 9999, file: probe, details: null });
+		const r = generate(loaded, [probe]);
+		assert.deepEqual(r.todos, []);
+		const unquote = (v) => v.replace(/^(['"])(.*)\1$/, '$2');
+		for (const [stem, rel] of Object.entries(enums)) {
+			const genShape = parse(r.files.get(`types/${className(loaded.schemas.get(stem), stem)}.php`));
+			const handShape = parse(fs.readFileSync(path.join(pkg.PROTOCOL_SRC, ...rel.split('/')), 'utf8'));
+			assert.equal(handShape.backing, 'string', rel);
+			assert.deepEqual(genShape.cases.map((c) => unquote(c.value)), handShape.cases.map((c) => unquote(c.value)), rel);
+		}
 	}
 });

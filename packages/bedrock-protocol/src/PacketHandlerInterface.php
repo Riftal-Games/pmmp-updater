@@ -507,4 +507,6 @@ interface PacketHandlerInterface{
 	public function handleVirtualContainerClose(VirtualContainerClosePacket $packet) : bool;
 
 	public function handleClientboundPackSettingsRemotePackCatalog(ClientboundPackSettingsRemotePackCatalogPacket $packet) : bool;
+
+	public function handleClientboundShiftCollections(ClientboundShiftCollectionsPacket $packet) : bool;
 }

@@ -1001,4 +1001,8 @@ trait PacketHandlerDefaultImplTrait{
 	public function handleClientboundPackSettingsRemotePackCatalog(ClientboundPackSettingsRemotePackCatalogPacket $packet) : bool{
 		return false;
 	}
+
+	public function handleClientboundShiftCollections(ClientboundShiftCollectionsPacket $packet) : bool{
+		return false;
+	}
 }

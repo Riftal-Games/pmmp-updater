@@ -280,6 +280,7 @@ class PacketPool{
 		$this->registerPacket(new VirtualContainerOpenPacket());
 		$this->registerPacket(new VirtualContainerClosePacket());
 		$this->registerPacket(new ClientboundPackSettingsRemotePackCatalogPacket());
+		$this->registerPacket(new ClientboundShiftCollectionsPacket());
 	}
 
 	public function registerPacket(Packet $packet) : void{

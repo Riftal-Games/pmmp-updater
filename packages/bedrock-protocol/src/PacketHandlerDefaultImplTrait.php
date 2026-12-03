@@ -586,10 +586,6 @@ trait PacketHandlerDefaultImplTrait{
 		return false;
 	}
 
-	public function handleMotionPredictionHints(MotionPredictionHintsPacket $packet) : bool{
-		return false;
-	}
-
 	public function handleAnimateEntity(AnimateEntityPacket $packet) : bool{
 		return false;
 	}

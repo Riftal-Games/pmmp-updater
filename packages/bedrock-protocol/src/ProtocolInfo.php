@@ -190,7 +190,7 @@ final class ProtocolInfo{
 	public const POSITION_TRACKING_DB_CLIENT_REQUEST_PACKET = 0x9a;
 	public const DEBUG_INFO_PACKET = 0x9b;
 	public const PACKET_VIOLATION_WARNING_PACKET = 0x9c;
-	public const MOTION_PREDICTION_HINTS_PACKET = 0x9d;
+
 	public const ANIMATE_ENTITY_PACKET = 0x9e;
 	public const CAMERA_SHAKE_PACKET = 0x9f;
 	public const PLAYER_FOG_PACKET = 0xa0;

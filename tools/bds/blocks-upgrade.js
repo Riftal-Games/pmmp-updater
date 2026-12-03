@@ -64,6 +64,19 @@ function packState(s) {
 	return { name: s.slice(0, at), states };
 }
 
+// Layer 0 of a template's block_indices, one palette index a block. A level BDS saved holds
+// a list of int arrays, one a layer, and a .mcstructure file a list of int lists.
+function layer0(root) {
+	const v = leveldb.get(root, 'structure', 'block_indices');
+	const [t, layers] = Array.isArray(v) ? v : [];
+	if (!Array.isArray(layers)) fail(`${STRUCTURE}'s block_indices is not a list`);
+	const first = layers[0];
+	if (t === 11 && Array.isArray(first)) return first;
+	if (t === 9 && first?.[0] === 3) return first[1];
+	const entry = first === undefined ? 'with no first entry' : `its first entry ${Array.isArray(first) ? `${first.length} long` : `a ${typeof first}`}`;
+	return fail(`${STRUCTURE}'s block_indices is a list of tag type ${t}, ${layers.length} long, ${entry}, not a list of int arrays or int lists`);
+}
+
 // A saved level as position to compound: each block of riftal:blocks by its index, x then
 // y then z with z fastest, and the leftover row up to its first air.
 function level(db) {
@@ -72,7 +85,7 @@ function level(db) {
 	const root = leveldb.nbt(db.get(keys[0]), 0)[0];
 	const [, [, sy, sz]] = leveldb.get(root, 'size');
 	const [, list] = leveldb.get(root, 'structure', 'palette', 'default', 'block_palette');
-	const [, [[, indices]]] = leveldb.get(root, 'structure', 'block_indices');
+	const indices = layer0(root);
 	const out = new Map();
 	indices.forEach((n, i) => {
 		if (n >= list.length) fail(`block ${i} of ${STRUCTURE} names palette entry ${n} of ${list.length}`);

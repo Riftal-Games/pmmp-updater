@@ -300,8 +300,6 @@ interface PacketHandlerInterface{
 
 	public function handlePacketViolationWarning(PacketViolationWarningPacket $packet) : bool;
 
-	public function handleMotionPredictionHints(MotionPredictionHintsPacket $packet) : bool;
-
 	public function handleAnimateEntity(AnimateEntityPacket $packet) : bool;
 
 	public function handleCameraShake(CameraShakePacket $packet) : bool;

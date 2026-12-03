@@ -176,7 +176,6 @@ class PacketPool{
 		$this->registerPacket(new PositionTrackingDBClientRequestPacket());
 		$this->registerPacket(new DebugInfoPacket());
 		$this->registerPacket(new PacketViolationWarningPacket());
-		$this->registerPacket(new MotionPredictionHintsPacket());
 		$this->registerPacket(new AnimateEntityPacket());
 		$this->registerPacket(new CameraShakePacket());
 		$this->registerPacket(new PlayerFogPacket());

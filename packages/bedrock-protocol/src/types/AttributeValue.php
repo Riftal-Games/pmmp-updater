@@ -34,6 +34,8 @@ abstract class AttributeValue{
 			AttributeValueFloat::ID => AttributeValueFloat::read($in),
 			AttributeValueColor::ID => AttributeValueColor::read($in),
 			AttributeValueString::ID => AttributeValueString::read($in),
+			AttributeValueLighting::ID => AttributeValueLighting::read($in),
+			AttributeValueAtmosphere::ID => AttributeValueAtmosphere::read($in),
 			default => throw new PacketDecodeException("Unknown AttributeValue type"),
 		};
 	}

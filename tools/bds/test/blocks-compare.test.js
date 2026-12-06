@@ -303,3 +303,41 @@ test('the builds are the ruling\'s, and nothing is written into this repository'
 	assert.throws(() => cmp.packKey('fixture:air'), /not a key blocks-pack logs/);
 	assert.equal(cmp.packKey('fixture:x{"up":true,"n":2,"f":"a"}'), 'fixture:x[f=s:"a",n=i:2,up=b:1]');
 });
+
+// blocks-pack's second pass, on the fixture whose lit lamp BDS did not keep at its slot: it
+// places the lamp from the structure again alone at -48,264,-32, and a frame in a cell whose
+// support at 8,265,-30 BDS sends as other IDs.
+function again(over = {}) {
+	const s = setup();
+	const placed = path.join(s.root, '1.26.70.22', 'placed.log');
+	const at = over.at || { x: -48, y: 264, z: -32 };
+	const extra = [
+		`[INFO] RIFTAL_SUPPORT ${JSON.stringify({ at: over.support || { x: 8, y: 265, z: -30 }, key: 'minecraft:stone{}' })}`,
+		`[INFO] RIFTAL_PLACED ${JSON.stringify({ at, structure: { x: 2, y: 0, z: 0 }, key: NEW[2].key, how: 'alone' })}`,
+		`[INFO] RIFTAL_PLACED ${JSON.stringify({ at: { x: 8, y: 266, z: -30 }, structure: { x: 4, y: 0, z: 0 }, key: NEW[4].key, how: 'hanging' })}`,
+	];
+	fs.writeFileSync(placed, fs.readFileSync(placed, 'utf8').replace('[INFO] RIFTAL_PLACED_ALL {"placed":8}', `${extra.join('\n')}\n[INFO] RIFTAL_PLACED_ALL {"placed":10}`));
+	const dump = { ...s.dump, block_updates: [...s.dump.block_updates, [at.x, at.y, at.z, 2, 3, 0], ...(over.twice ? [[at.x, at.y, at.z, 5, 3, 0]] : []), [8, 265, -30, 3, 3, 0], [8, 265, -30, 6, 3, 0], [8, 266, -30, 4, 3, 0], [8, 266, -30, 4, 3, 0]] };
+	fs.writeFileSync(path.join(s.root, 'dump.json'), JSON.stringify(dump));
+	return go([...s.args, '--dump', path.join(s.root, 'dump.json')]);
+}
+
+test('a state BDS kept only where the second pass placed it is kept there at its sent ID, and no update at a support is read', () => {
+	const { code, text } = again();
+	assert.equal(code, 0, text);
+	assert.match(text, /^run: holds$/m);
+	assert.match(text, /^ {2}fixture:lamp\{"lit":true\} at 2,264,0: sent as 2 and 1$/m);
+	assert.match(text, /^kept at a slot, by how the pack placed it: set 7, alone 1, hanging 1$/m);
+	assert.match(text, /^8 IDs: 8 at the ID BDS sent, 0 in our order$/m);
+	assert.doesNotMatch(text, /8,265,-30/);
+});
+
+test('a second-pass placement sent as two IDs is not kept and is named with how it was placed, and a support at a slot is a run MISMATCH', () => {
+	const twice = again({ twice: true });
+	assert.equal(twice.code, 0, twice.text);
+	assert.match(twice.text, /^ {2}fixture:lamp\{"lit":true\} at -48,264,-32 by alone: sent as 2 and 5$/m);
+	assert.match(twice.text, /^kept at a slot, by how the pack placed it: set 7, hanging 1$/m);
+	const clash = again({ support: { x: -48, y: 264, z: -32 } });
+	assert.equal(clash.code, 1);
+	assert.match(clash.text, /^run: MISMATCH \(1\)\n {2}-48,264,-32 is a slot the pack also set a support at$/m);
+});

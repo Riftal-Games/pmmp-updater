@@ -65,10 +65,10 @@ test('the pack sends its one chat line only through end, which sends at most onc
 // main.js against a stand-in for @minecraft/server: a level holding a saved structure of
 // one fixture block, with the events, queued runs and command registry the test drives.
 // getBlock reads nothing at a position `unloaded` holds, and `trail` lists in order each
-// command the pack runs, each read that found no block and each block it sets, which a later
-// read finds as hold gives it.
+// command the pack runs, each read that found no block and each block it sets or places
+// from a structure, which a later read finds as hold gives it.
 let runs = 0;
-async function packRun(source, unloaded = () => false, hold = (p) => p) {
+async function packRun(source, unloaded = () => false, hold = (p) => p, block = undefined) {
 	const [placed, said, queued, events, commands, logged, trail] = [[], [], [], {}, [], [], []];
 	const air = { type: { id: 'minecraft:air' }, getAllStates: () => ({}) };
 	const stone = { type: { id: 'fixture:stone' }, getAllStates: () => ({}) };
@@ -93,12 +93,20 @@ async function packRun(source, unloaded = () => false, hold = (p) => p) {
 		world: {
 			afterEvents: new Proxy({}, { get: (_, name) => ({ subscribe: (fn) => { events[name] = fn; } }) }),
 			getDimension: () => ({ getBlock, runCommand: (c) => trail.push(`command ${c}`) }),
-			structureManager: { get: () => ({ size: { x: 1, y: 1, z: 1 }, getBlockPermutation: () => stone }) },
+			structureManager: {
+				get: () => ({ size: { x: 1, y: 1, z: 1 }, getBlockPermutation: () => block ?? stone }),
+				createEmpty: () => {
+					const one = { setBlockPermutation: (_, p) => { one.p = p; } };
+					return one;
+				},
+				place: (one, _, at) => { trail.push(`place ${one.p.type.id}`); placed.push([at, one.p.type.id]); blocks.set(JSON.stringify(at), hold(one.p)); },
+				delete: () => true,
+			},
 			sendMessage: (m) => said.push(m),
 		},
 	};
 	const url = (s) => `data:text/javascript;base64,${Buffer.from(s).toString('base64')}`;
-	const server = url(`const f = globalThis.riftalPack${n}; export const { CommandPermissionLevel, CustomCommandStatus, system, world } = f; export const [BlockPermutation, BlockStates, BlockTypes, StructureSaveMode] = [{}, {}, {}, {}];`);
+	const server = url(`const f = globalThis.riftalPack${n}; export const { CommandPermissionLevel, CustomCommandStatus, system, world } = f; export const [BlockPermutation, BlockStates, BlockTypes, StructureSaveMode] = [{ resolve: (id) => ({ type: { id }, getAllStates: () => ({}) }) }, {}, {}, { Memory: 'Memory' }];`);
 	const perms = url(fs.readFileSync(path.join(PACK, 'scripts', 'permutations.js'), 'utf8'));
 	const main = source.replace("from '@minecraft/server'", `from '${server}'`).replace("from './permutations.js'", `from '${perms}'`);
 	await import(url(`const console = globalThis.riftalPack${n}.console;\n${main}`));
@@ -108,6 +116,15 @@ async function packRun(source, unloaded = () => false, hold = (p) => p) {
 		for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 	};
 	return { placed, said, events, commands, logged, trail, settle };
+}
+
+// A run of the pack on a level holding block, started by the tracer's START once it has loaded.
+async function startedWith(block, hold) {
+	const p = await packRun(MAIN, undefined, hold, block);
+	p.events.worldLoad();
+	p.commands[0][1]({});
+	await p.settle();
+	return p;
 }
 
 // What the pack has set and said once the client has spawned, then after each of two
@@ -157,15 +174,50 @@ test('the pack keeps every chunk it touches ticking, sets nothing until each has
 	assert.deepEqual(never.logged, ['RIFTAL_ERROR {"name":"Error","message":"Error: chunk 3,2 never loaded"}']);
 });
 
-test('once every block is set, the pack names each that BDS holds in a state other than the one set', async () => {
+test('once every block is set, the pack names each that BDS holds in a state other than the one set, and places it again alone', async () => {
 	const aged = { type: { id: 'fixture:stone' }, getAllStates: () => ({ age: 7 }) };
-	for (const [hold, changed] of [[undefined, []], [() => aged, ['RIFTAL_CHANGED {"at":{"x":16,"y":264,"z":-32},"key":"fixture:stone{}","held":"fixture:stone{\\"age\\":7}"}']]]) {
+	const line = (at) => `RIFTAL_CHANGED {"at":${JSON.stringify(at)},"key":"fixture:stone{}","held":"fixture:stone{\\"age\\":7}"}`;
+	for (const [hold, changed] of [[undefined, []], [() => aged, [line({ x: 16, y: 264, z: -32 }), line({ x: -48, y: 264, z: -32 })]]]) {
 		const p = await packRun(MAIN, undefined, hold);
 		p.events.worldLoad();
 		p.commands[0][1]({});
 		await p.settle();
 		assert.deepEqual([p.logged.filter((s) => s.startsWith('RIFTAL_CHANGED')), p.said], [changed, ['RIFTAL_DONE']]);
 	}
+});
+
+// fixture:scaffold takes its stability from its neighbours, as builds() reads it, and falls
+// wherever it is set.
+test('a state BDS did not hold is placed from a structure alone and in each cell built for it, every support logged as one and set before any of them', async () => {
+	const scaffold = { type: { id: 'fixture:scaffold' }, getAllStates: () => ({ stability: 2 }) };
+	const fell = { type: { id: 'fixture:fallen' }, getAllStates: () => ({}) };
+	const p = await startedWith(scaffold, () => fell);
+	const lines = p.logged.map((l) => [l.slice(0, l.indexOf(' ')), JSON.parse(l.slice(l.indexOf(' ') + 1))]);
+	const of = (kind) => lines.filter(([k]) => k === `RIFTAL_${kind}`).map(([, v]) => v);
+	const support = of('SUPPORT');
+	assert.deepEqual(support.map(({ at: { x, y, z }, key }) => `${x},${y},${z} ${key}`), [
+		'6,265,-30 minecraft:stone{}', '6,266,-30 fixture:scaffold{"stability":2}', '7,266,-30 fixture:scaffold{"stability":2}',
+		'6,264,-24 minecraft:stone{}', '6,265,-24 fixture:scaffold{"stability":2}', '7,265,-24 fixture:scaffold{"stability":2}', '8,265,-24 fixture:scaffold{"stability":2}',
+	]);
+	const placed = of('PLACED');
+	assert.deepEqual(placed.slice(1).map(({ at, structure, how }) => [at, structure, how]), [
+		[{ x: -48, y: 264, z: -32 }, { x: 0, y: 0, z: 0 }, 'alone'],
+		[{ x: 8, y: 266, z: -30 }, { x: 0, y: 0, z: 0 }, 'hanging'],
+		[{ x: 8, y: 266, z: -24 }, { x: 0, y: 0, z: 0 }, 'stacked'],
+	]);
+	const kinds = lines.map(([k]) => k);
+	assert.ok(kinds.lastIndexOf('RIFTAL_SUPPORT') < kinds.indexOf('RIFTAL_PLACED', kinds.indexOf('RIFTAL_PLACED') + 1));
+	assert.ok(!support.some((s) => placed.some((q) => JSON.stringify(q.at) === JSON.stringify(s.at))));
+	assert.deepEqual(of('PLACED_ALL'), [{ placed: 4 }]);
+	assert.equal(of('CHANGED').length, 4);
+	assert.deepEqual(p.trail.filter((t) => t.startsWith('command') || t.startsWith('place')), [
+		'command tickingarea add 16 260 -48 63 260 47 riftal_blocks',
+		'command tickingarea add -48 260 -32 15 260 47 riftal_blocks_again',
+		'place fixture:scaffold', 'place fixture:scaffold', 'place fixture:scaffold',
+		'command tickingarea remove riftal_blocks_again',
+		'command tickingarea remove riftal_blocks',
+	]);
+	assert.deepEqual(p.said, ['RIFTAL_DONE']);
 });
 
 test('the pack\'s @minecraft/server is 2.1.0, the first stable version with CustomCommandRegistry', () => {

@@ -8,13 +8,17 @@
 // the chosen transport, the capture written to <cache>/captures/<build>/capture.bin.
 //
 // Usage: node tools/bds/record.js [--channel release|preview] [--links-file <json> | --build <version>]
-//   [--sha256 <hex>] [--cache <dir>] [--docker <command>] [--transport nethernet|raknet] [--blocks] [--dry-run]
+//   [--sha256 <hex>] [--cache <dir>] [--docker <command>] [--transport nethernet|raknet] [--blocks | --upgrade-from <build>]
+//   [--dry-run]
 // --build names a version in place of the one the links offer; --sha256 pins its zip.
 // --blocks writes to <cache>/blocks/<build>/ in two runs. blocks-run.sh, on --network none
 // with no client, loads blocks-pack into a fresh level and saves every permutation BDS
 // resolves. run.sh then loads that level on the isolated network with sequential block
 // network IDs, the pack sets each permutation on its own, and the tracer captures the
 // block updates BDS sends of them.
+// --upgrade-from 1.26.60.6 runs that session alone, of a 1.26.70.<n> build on the level
+// 1.26.60.6's --blocks run saved, which BDS upgrades as it loads it, and writes to
+// <cache>/upgrade/<build>/ the placed.log blocks-upgrade.js pairs that level's states with.
 //
 // Run it where docker is local, as inspect.js says.
 
@@ -25,6 +29,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const inspect = require('./inspect');
 const pkg = require('../lib/packages');
+const upgrade = require('./blocks-upgrade');
 
 const SECONDS = 360;
 const PROTOCOL_INFO = path.join(pkg.REPO, 'packages', 'bedrock-data', 'protocol_info.json');
@@ -127,7 +132,10 @@ async function npmTarballs(cacheDir, log, lock = LOCK, get = fetch) {
 	}
 }
 
+// With blocks, the session is one for blocks-pack on a saved level: true for the one in
+// outDir, or the directory of another.
 function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet', blocks = false, protocolInfo = PROTOCOL_INFO) {
+	const level = blocks === true ? path.join(outDir, 'level') : blocks;
 	return [
 		'run', '--rm', '--init', '--name', `riftal_smoke_bds_record_${process.pid}`,
 		'--network', `${NET_PREFIX}${process.pid}`, '-m', '2g', '--cpus', '2', '--user', user, '-e', 'HOME=/tmp',
@@ -137,8 +145,8 @@ function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet', bloc
 		'-v', `${__dirname}:/tool:ro`,
 		'-v', `${protocolInfo}:/proto/protocol_info.json:ro`,
 		'-v', `${outDir}:/out`,
-		...(blocks ? ['-v', `${path.join(outDir, 'level')}:/level:ro`] : []),
-		inspect.IMAGE, 'bash', '/tool/run.sh', build.file, NODE.file, NODE.sha256, transport, ...(blocks ? ['blocks'] : []),
+		...(level ? ['-v', `${level}:/level:ro`] : []),
+		inspect.IMAGE, 'bash', '/tool/run.sh', build.file, NODE.file, NODE.sha256, transport, ...(level ? ['blocks'] : []),
 	];
 }
 
@@ -236,7 +244,7 @@ async function main(argv, log = (s) => process.stdout.write(`${s}\n`), { seconds
 	const rest = [];
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === '--blocks') own.blocks = true;
-		else if (!['--transport', '--build', '--sha256'].includes(argv[i])) rest.push(argv[i]);
+		else if (!['--transport', '--build', '--sha256', '--upgrade-from'].includes(argv[i])) rest.push(argv[i]);
 		else if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw new Error(`${argv[i]} needs a value`);
 		else own[argv[i].slice(2)] = argv[++i];
 	}
@@ -246,18 +254,22 @@ async function main(argv, log = (s) => process.stdout.write(`${s}\n`), { seconds
 	if (own.build && a.links_file) throw new Error('--build and --links-file name the build twice');
 	const build = stage3Build(own.build ? inspect.namedBuild(own.build, a.channel) : inspect.selectBuild(await inspect.readLinks(a), a.channel));
 	if (own.sha256) build.sha256 = own.sha256;
-	const out = path.join(a.cache, own.blocks ? 'blocks' : 'captures', build.build);
+	const from = own['upgrade-from'];
+	if (from !== undefined && own.blocks) throw new Error('--blocks and --upgrade-from are two runs, so give one');
+	if (from !== undefined && (from !== upgrade.OLD || !upgrade.NEW.test(build.build))) throw new Error(`--upgrade-from runs a 1.26.70.<n> build on ${upgrade.OLD}'s saved level, not ${build.build} on ${from}'s`);
+	const out = path.join(a.cache, own.blocks ? 'blocks' : from ? 'upgrade' : 'captures', build.build);
+	const level = own.blocks ? path.join(out, 'level') : from ? path.join(a.cache, 'blocks', from, 'level') : null;
 	const me = os.userInfo();
 	const user = `${me.uid}:${me.gid}`;
 	const data = JSON.parse(fs.readFileSync(PROTOCOL_INFO, 'utf8'));
 	const proto = tracerProtocol(build, a.cache, data);
 	const v = proto.info.version;
 	const announce = `tracer announces protocol ${v.protocol_version}, version ${v.major}.${v.minor}.${v.patch}, from ${proto.info === data ? 'packages/bedrock-data/protocol_info.json' : `packages/bedrock-protocol's ProtocolInfo.php, written to ${proto.file}`}`;
-	const run = dockerArgs(build, a.cache, out, user, own.transport, own.blocks, proto.file);
+	const run = dockerArgs(build, a.cache, out, user, own.transport, level, proto.file);
 	const [container, net] = ['--name', '--network'].map((k) => run[run.indexOf(k) + 1]);
 	// While the pack places every permutation, run.sh gives the tracer 300 s, not 120.
 	// blocks-run.sh waits up to 300 s for the pack and 60 s for BDS to stop.
-	const args = ['--kill-after=10', String(own.blocks ? seconds + 240 : seconds), a.docker, ...run];
+	const args = ['--kill-after=10', String(level ? seconds + 240 : seconds), a.docker, ...run];
 	const pack = own.blocks ? ['--kill-after=10', String(seconds + 120), a.docker, ...packArgs(build, a.cache, out, user)] : null;
 	log(`BDS Linux ${build.channel} ${build.build}: ${build.url}`);
 	if (a.dry_run) {
@@ -267,6 +279,7 @@ async function main(argv, log = (s) => process.stdout.write(`${s}\n`), { seconds
 		log(announce);
 		return 0;
 	}
+	if (from && !fs.existsSync(path.join(level, 'db'))) throw new Error(`no level saved by ${from}'s --blocks run at ${level}`);
 	await fetchAll(build, a.cache, log);
 	if (proto.info !== data) {
 		fs.mkdirSync(path.dirname(proto.file), { recursive: true });
@@ -274,8 +287,9 @@ async function main(argv, log = (s) => process.stdout.write(`${s}\n`), { seconds
 	}
 	log(announce);
 	const capture = path.join(out, 'capture.bin');
-	// A capture or level left by an earlier run would otherwise be reported as this run's.
-	if (own.blocks) fs.rmSync(out, { recursive: true, force: true });
+	// A capture, level or placed.log left by an earlier run would otherwise be reported as
+	// this run's.
+	if (level) fs.rmSync(out, { recursive: true, force: true });
 	fs.mkdirSync(out, { recursive: true });
 	fs.rmSync(capture, { force: true });
 	const trap = trapSignals();

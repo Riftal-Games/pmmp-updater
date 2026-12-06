@@ -214,4 +214,4 @@ if (require.main === module) {
 	}
 }
 
-module.exports = { pos, parseArgs, packState, level, session, apply, derive, check, main };
+module.exports = { OLD, NEW, pos, parseArgs, packState, level, session, apply, derive, check, main };

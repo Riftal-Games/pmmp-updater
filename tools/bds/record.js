@@ -55,6 +55,24 @@ function stage3Build(build) {
 	return build;
 }
 
+// The protocol_info.json the tracer reads for `build`, and the file mounted for it. BDS
+// refuses a client of another protocol with PlayStatus 1. packages/bedrock-data keeps the
+// released version's protocol_info.json until Stage 3 lands the target's data, and preview
+// data never merges, while the protocol package's ProtocolInfo.php names the target from
+// its constants unit on (docs/versions/1.26.70.md). So a build of the version
+// ProtocolInfo.php names announces its protocol number and version, written to a file in
+// the cache, and any other build, 1.26.60.6 for the old palette and the 1.26.63.1 control
+// among them, mounts protocol_info.json itself. Packet IDs always come from
+// protocol_info.json.
+function tracerProtocol(build, cacheDir, data, constants = pkg.readProtocolInfo()) {
+	const [major, minor, patch, revision] = String(build.build).split('.').map(Number);
+	const target = `${major}.${minor}.${patch}`;
+	const v = data.version;
+	if (constants.version !== target || `${v.major}.${v.minor}.${v.patch}` === target) return { info: data, file: PROTOCOL_INFO };
+	const info = { ...data, version: { ...v, major, minor, patch, revision, protocol_version: constants.protocol } };
+	return { info, file: path.join(cacheDir, 'proto', build.build, 'protocol_info.json') };
+}
+
 const digest = (algo, body) => crypto.createHash(algo).update(body).digest('hex');
 
 // The cached file is checked on every run, and a download is renamed into place only once
@@ -109,7 +127,7 @@ async function npmTarballs(cacheDir, log, lock = LOCK, get = fetch) {
 	}
 }
 
-function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet', blocks = false) {
+function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet', blocks = false, protocolInfo = PROTOCOL_INFO) {
 	return [
 		'run', '--rm', '--init', '--name', `riftal_smoke_bds_record_${process.pid}`,
 		'--network', `${NET_PREFIX}${process.pid}`, '-m', '2g', '--cpus', '2', '--user', user, '-e', 'HOME=/tmp',
@@ -117,7 +135,7 @@ function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet', bloc
 		'-v', `${path.join(cacheDir, 'node')}:/node:ro`,
 		'-v', `${path.join(cacheDir, 'npm')}:/npm:ro`,
 		'-v', `${__dirname}:/tool:ro`,
-		'-v', `${PROTOCOL_INFO}:/proto/protocol_info.json:ro`,
+		'-v', `${protocolInfo}:/proto/protocol_info.json:ro`,
 		'-v', `${outDir}:/out`,
 		...(blocks ? ['-v', `${path.join(outDir, 'level')}:/level:ro`] : []),
 		inspect.IMAGE, 'bash', '/tool/run.sh', build.file, NODE.file, NODE.sha256, transport, ...(blocks ? ['blocks'] : []),
@@ -231,7 +249,11 @@ async function main(argv, log = (s) => process.stdout.write(`${s}\n`), { seconds
 	const out = path.join(a.cache, own.blocks ? 'blocks' : 'captures', build.build);
 	const me = os.userInfo();
 	const user = `${me.uid}:${me.gid}`;
-	const run = dockerArgs(build, a.cache, out, user, own.transport, own.blocks);
+	const data = JSON.parse(fs.readFileSync(PROTOCOL_INFO, 'utf8'));
+	const proto = tracerProtocol(build, a.cache, data);
+	const v = proto.info.version;
+	const announce = `tracer announces protocol ${v.protocol_version}, version ${v.major}.${v.minor}.${v.patch}, from ${proto.info === data ? 'packages/bedrock-data/protocol_info.json' : `packages/bedrock-protocol's ProtocolInfo.php, written to ${proto.file}`}`;
+	const run = dockerArgs(build, a.cache, out, user, own.transport, own.blocks, proto.file);
 	const [container, net] = ['--name', '--network'].map((k) => run[run.indexOf(k) + 1]);
 	// While the pack places every permutation, run.sh gives the tracer 300 s, not 120.
 	// blocks-run.sh waits up to 300 s for the pack and 60 s for BDS to stop.
@@ -242,9 +264,15 @@ async function main(argv, log = (s) => process.stdout.write(`${s}\n`), { seconds
 		log(`would write ${path.join(out, 'capture.bin')}`);
 		if (pack) log(`would run timeout ${pack.join(' ')}`);
 		log(`would run timeout ${args.join(' ')}`);
+		log(announce);
 		return 0;
 	}
 	await fetchAll(build, a.cache, log);
+	if (proto.info !== data) {
+		fs.mkdirSync(path.dirname(proto.file), { recursive: true });
+		fs.writeFileSync(proto.file, `${JSON.stringify(proto.info, null, 4)}\n`);
+	}
+	log(announce);
 	const capture = path.join(out, 'capture.bin');
 	// A capture or level left by an earlier run would otherwise be reported as this run's.
 	if (own.blocks) fs.rmSync(out, { recursive: true, force: true });
@@ -275,4 +303,4 @@ if (require.main === module) {
 	});
 }
 
-module.exports = { SECONDS, NODE, stage3Build, pinnedFile, nodeTarball, lockProblems, npmTarballs, dockerArgs, packArgs, trapSignals, timed, fetchInputs, main };
+module.exports = { SECONDS, NODE, PROTOCOL_INFO, stage3Build, tracerProtocol, pinnedFile, nodeTarball, lockProblems, npmTarballs, dockerArgs, packArgs, trapSignals, timed, fetchInputs, main };

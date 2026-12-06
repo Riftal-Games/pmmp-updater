@@ -5,8 +5,8 @@
 // It joins over NetherNet, or over RakNet on 127.0.0.1, logs in self-signed, answers
 // the encryption handshake and the resource pack prompts, and records every packet the
 // server sends, decrypted and decompressed, into capture.bin. The protocol number and
-// packet IDs come from packages/bedrock-data's protocol_info.json, and what it sends is
-// laid out as packages/bedrock-protocol encodes it.
+// packet IDs come from the protocol_info.json record.js's tracerProtocol chooses for the
+// build, and what it sends is laid out as packages/bedrock-protocol encodes it.
 //
 // Usage: node tracer.js --protocol-info <json> --out <dir> [--port <n>] [--deadline <seconds>]
 //   [--transport nethernet|raknet] [--blocks]

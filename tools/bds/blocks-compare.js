@@ -9,7 +9,12 @@
 // blocks-delta.build() places the states and checks items a to d and f. With --control the
 // target is BDS 1.26.63.1, and item e holds only if the result is our file entry for entry.
 //
-// A state the pack read back as another is never kept, whatever BDS sent at its slot.
+// A state the pack read back as another is never kept, whatever BDS sent at its slot. A
+// state may be placed at several slots, set at one and, in blocks-pack's second pass, placed
+// from a structure at others; it is kept at each slot that keeps it, and build() refuses it
+// under item b if two of them were sent as two IDs. A block the pack set around a slot to
+// support it is a RIFTAL_SUPPORT line, never a RIFTAL_PLACED one, so no update at its
+// position is read, and a support at any slot is a run MISMATCH.
 // A state counts as kept when every layer 0 update at its slot names one ID. At slot 0,
 // where the pack sets one block and then air, the last update there is air's and the rest
 // the first block's, and fewer than two updates keep neither. An ID two states were sent as
@@ -143,8 +148,9 @@ function palette(dir) {
 	return { states: [...list, ...row.map(([, c]) => c)], leftover, at, row: row.map(([where]) => where) };
 }
 
-// The states BDS kept when placed, each with the ID it sent, as build() takes them.
-function sent(dir, dump, now, problems, notKept) {
+// The states BDS kept when placed, each with the ID it sent, as build() takes them. kept
+// counts them by how the pack placed them, set if it names no way.
+function sent(dir, dump, now, problems, notKept, kept = new Map()) {
 	const file = path.join(dir, 'placed.log');
 	const ls = lines(file);
 	const placed = ls.filter(([k]) => k === 'PLACED').map(([, v]) => v);
@@ -164,7 +170,9 @@ function sent(dir, dump, now, problems, notKept) {
 	const pos = ({ x, y, z }) => `${x},${y},${z}`;
 	const [slots, updates] = [new Map(), new Map()];
 	const at = (m, k) => m.get(k) || m.set(k, []).get(k);
-	for (const p of placed) if (!at(slots, pos(p.at)).some(([k]) => k === p.key)) at(slots, pos(p.at)).push([p.key, source(p)]);
+	for (const p of placed) if (!at(slots, pos(p.at)).some(([k]) => k === p.key)) at(slots, pos(p.at)).push([p.key, source(p), p.how]);
+	const supports = new Set(ls.filter(([k]) => k === 'SUPPORT').map(([, v]) => pos(v.at)));
+	for (const where of slots.keys()) if (supports.has(where)) problems.push(`${where} is a slot the pack also set a support at`);
 	for (const [x, y, z, id, , layer] of dump.block_updates || []) if (layer === 0) at(updates, pos({ x, y, z })).push(id);
 	const held = new Map(ls.filter(([k]) => k === 'CHANGED').map(([, v]) => [`${pos(v.at)} ${v.key}`, v.held]));
 	const claims = [];
@@ -172,18 +180,22 @@ function sent(dir, dump, now, problems, notKept) {
 		if (ks.length > 2) fail(`${ks.length} states were placed at ${where}, more than this tool tells apart`);
 		const ids = updates.get(where) || [];
 		const shares = ks.length === 1 ? [ids] : ids.length < 2 ? [[], []] : [ids.slice(0, -1), ids.slice(-1)];
-		ks.forEach(([k, from], i) => {
+		ks.forEach(([k, from, how], i) => {
 			const s = shares[i];
-			if (!(s.length && s.every((id) => id === s[0]))) notKept.push(`${k} at ${where}: ${s.length ? `sent as ${[...new Set(s)].join(' and ')}` : 'no update of its own'}`);
-			else if (held.has(`${where} ${k}`)) notKept.push(`${k} at ${where}: BDS held ${held.get(`${where} ${k}`)} there`);
+			const named = `${k} at ${where}${how ? ` by ${how}` : ''}`;
+			if (!(s.length && s.every((id) => id === s[0]))) notKept.push(`${named}: ${s.length ? `sent as ${[...new Set(s)].join(' and ')}` : 'no update of its own'}`);
+			else if (held.has(`${where} ${k}`)) notKept.push(`${named}: BDS held ${held.get(`${where} ${k}`)} there`);
 			else if (!now.at.has(from)) problems.push(`${k} was placed from ${from}, where the level holds no block`);
-			else claims.push([k, now.at.get(from), s[0]]);
+			else claims.push([k, now.at.get(from), s[0], how || 'set']);
 		});
 	}
 	const by = new Map();
 	for (const [, c, id] of claims) by.set(id, new Set([...(by.get(id) || []), delta.key(c)]));
-	return claims.flatMap(([k, c, id]) => {
-		if (by.get(id).size === 1) return [[c, id]];
+	return claims.flatMap(([k, c, id, how]) => {
+		if (by.get(id).size === 1) {
+			kept.set(how, (kept.get(how) || 0) + 1);
+			return [[c, id]];
+		}
 		notKept.push(`${k}: sent as ${id}, as ${by.get(id).size - 1} other states were`);
 		return [];
 	});
@@ -196,8 +208,8 @@ function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync
 	const ours = fs.readFileSync(a.base);
 	const base = delta.decode(ours);
 	const [old, now] = [palette(a.old), palette(a.new)];
-	const [problems, notKept] = [[], []];
-	const r = delta.build({ base, oldPalette: old.states, newPalette: now.states, sent: sent(a.new, dump, now, problems, notKept) });
+	const [problems, notKept, kept] = [[], [], new Map()];
+	const r = delta.build({ base, oldPalette: old.states, newPalette: now.states, sent: sent(a.new, dump, now, problems, notKept, kept) });
 	const e = a.control ? delta.control(r.states, base) : [];
 	const match = !problems.length && r.report.match && !e.length;
 	fs.rmSync(a.out, { force: true });
@@ -208,6 +220,7 @@ function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync
 		`BDS ${buildOf(a.new)} against BDS ${OLD}'s palette and ${a.base} (sha256 ${crypto.createHash('sha256').update(ours).digest('hex')}), its capture ${a.dump ? `read from --dump ${a.dump}` : `decoded in ${a.image} (${decoded.image})${decoded.shipped ? ` by packages/bedrock-protocol at main ${decoded.shipped}` : ''}`}`,
 		...part('run', problems, 'MISMATCH'),
 		...part('not kept, so not sent', notKept, 'listed'),
+		`kept at a slot, by how the pack placed it: ${[...kept].map(([how, n]) => `${how} ${n}`).join(', ') || 'none'}`,
 		delta.render(r.report),
 		...(a.control ? part('e, control', e, 'MISMATCH, not our file entry for entry') : []),
 		match ? `MATCH, written to ${a.out}` : 'MISMATCH, nothing written',

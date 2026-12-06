@@ -58,12 +58,12 @@ function level(dir, list, leftover, layers = LISTS, { name = 'riftal:blocks', ro
 // state's own unless a test gives another, and its level holds the NBT BDS saved of each,
 // reads, in riftal:upgraded and the leftover row's copy, beside the old riftal:blocks.
 const placed = (source, at, key) => `[INFO] RIFTAL_PLACED ${JSON.stringify({ at: { x: 0, y: 264, z: 0 }, [source]: at, key })}`;
-function setup(reads = UPGRADED, extra = [], { pack = reads.map((s) => s && s.key), voidKey = 'fixture:void{}', rows = [0, 2] } = {}) {
+function setup(reads = UPGRADED, extra = [], { pack = reads.map((s) => s && s.key), voidKey = 'fixture:void{}', rows = [0, 2], old = OLD, now = NEW } = {}) {
 	const root = fx.tempDir('bds-upgrade');
-	level(path.join(root, '1.26.60.6'), OLD, block('fixture:void', {}, 1));
-	level(path.join(root, '1.26.70.22'), NEW, block('fixture:void'));
+	level(path.join(root, '1.26.60.6'), old, block('fixture:void', {}, 1));
+	level(path.join(root, '1.26.70.22'), now, block('fixture:void'));
 	const session = path.join(root, 'session');
-	level(session, reads, block('fixture:void'), LISTS, { name: 'riftal:upgraded', rows, folder: 'session-level', also: [['riftal:blocks', OLD]] });
+	level(session, reads, block('fixture:void'), LISTS, { name: 'riftal:upgraded', rows, folder: 'session-level', also: [['riftal:blocks', old]] });
 	const lines = pack.map((k, i) => k && placed('structure', { x: Math.floor(i / 4), y: 0, z: i % 4 }, k)).filter(Boolean);
 	fx.writeTree(session, { 'placed.log': [...lines, placed('level', { x: 16, y: 260, z: -48 }, voidKey), ...extra].join('\n') });
 	return { args: ['--old', path.join(root, '1.26.60.6'), '--new', path.join(root, '1.26.70.22'), '--session', session], out: path.join(session, 'block-upgrade-schema.json') };
@@ -134,6 +134,44 @@ test('a position the session logged but whose NBT BDS did not save, in riftal:up
 		const r = go(args);
 		assert.equal(r.code, 1, r.text);
 		assert.match(r.text, want);
+		assert.match(r.text, /MISMATCH, nothing written$/);
+		assert.equal(fs.existsSync(out), false);
+	}
+});
+
+// fixture:press stands for disc_press on 1.26.70.26: a block the new build lacks entirely,
+// whose compound BDS saves back as it found it (pmmp-updater#10, issuecomment-7467013072).
+const PRESS = [block('fixture:press', { facing: 'north' }, 1), block('fixture:press', { facing: 'south' }, 1)];
+const PRESSED = [...OLD, ...PRESS];
+
+test('a block the new palette holds no state of, read back unchanged at every position, is kept as saved, counted and given no schema entry', () => {
+	const { args, out } = setup([...UPGRADED, ...PRESS], [], { old: PRESSED });
+	const r = go(args);
+	assert.equal(r.code, 0, r.text);
+	assert.match(r.text, /7 of 9 states paired, 2 kept as saved, version 1\.21\.60\.33\nrun: holds\nkept as saved, blocks the new build lacks \(1\):\n {2}fixture:press: 2 states\nby block \(4\):\n/);
+	assert.match(r.text, /fixture:old_rail: renamed to fixture:rail\n {2}fixture:torch: removed lit\nMATCH/);
+	const schema = JSON.parse(fs.readFileSync(out, 'utf8'));
+	assert.doesNotMatch(JSON.stringify(schema), /fixture:press/);
+	const without = setup();
+	assert.equal(go(without.args).code, 0);
+	assert.deepEqual(schema, JSON.parse(fs.readFileSync(without.out, 'utf8')));
+});
+
+test('a block the new palette lacks, read changed at one position or not read at one, a block it holds read as a state it lacks, and minecraft:unknown it lacks, are each a MISMATCH', () => {
+	const press = (states) => block('fixture:press', states, 1);
+	const cases = [
+		[setup([...UPGRADED, press({ facing: 'north', powered: true }), PRESS[1]], [], { old: PRESSED }), /fixture:press\[facing=s:"north"\] at structure 1,0,2 was read as fixture:press\[facing=s:"north",powered=b:1\], which/],
+		[setup([...UPGRADED, block('fixture:rail'), PRESS[1]], [], { old: PRESSED }), /fixture:press\[facing=s:"south"\] at structure 1,0,3 was read as fixture:press\[facing=s:"south"\], which/],
+		[setup([...UPGRADED, null, PRESS[1]], [], { old: PRESSED }), /fixture:press\[facing=s:"north"\] at structure 1,0,2 was not read, so BDS is not shown to upgrade it/],
+		[setup([...UPGRADED.slice(0, 5), OLD[5]]), /fixture:torch\[facing=s:"up",lit=b:1\] at structure 1,0,1 was read as fixture:torch\[facing=s:"up",lit=b:1\], which the new build's palette does not hold as a block/],
+		[setup([...UPGRADED, unknown], [], { old: [...OLD, unknown], now: NEW.filter((s) => s !== unknown) }), /minecraft:unknown\[\] at structure 1,0,2 was read as minecraft:unknown\[\], which/],
+	];
+	for (const [{ args, out }, want] of cases) {
+		const r = go(args);
+		assert.equal(r.code, 1, r.text);
+		assert.match(r.text, want);
+		assert.match(r.text, /old states are neither paired nor kept as saved/);
+		assert.doesNotMatch(r.text, /kept as saved, blocks the new build lacks|states paired, \d+ kept/);
 		assert.match(r.text, /MISMATCH, nothing written$/);
 		assert.equal(fs.existsSync(out), false);
 	}

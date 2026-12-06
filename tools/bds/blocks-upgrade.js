@@ -11,8 +11,12 @@
 // old level's state with the new build's saved one. A position not saved, a position the
 // pack logged two ways, a state saved two ways, or one saved as a state the new build's own
 // palette lacks, or as minecraft:unknown, is a MISMATCH, as is a schema that does not give
-// back every pair. maxVersion is the new palette's highest version. The schema is written
-// only on a MATCH, beside block-upgrade-report.txt.
+// back every pair. The one exception is a block the new build lacks entirely: BDS has no
+// state to upgrade it to and saves its compound back as it found it, so a name the new
+// palette holds no state of, every position of which was read back unchanged, is kept as
+// saved, unpaired and with no schema entry (#10, issuecomment-7467013072). The paired and
+// kept states must account for every old one. maxVersion is the new palette's highest
+// version. The schema is written only on a MATCH, beside block-upgrade-report.txt.
 //
 // Usage: node tools/bds/blocks-upgrade.js --old <dir> --new <dir> --session <dir> [--out <json>]
 //   --old and --new are record.js --blocks outputs; --session holds the session's placed.log
@@ -179,24 +183,37 @@ function derive(pairs, version) {
 }
 
 function check(old, read, palette) {
-	const [pairs, problems] = [new Map(), []];
+	const [pairs, problems, kept] = [new Map(), [], new Map()];
 	const have = new Set([...palette.values()].map((c) => key(state(c))));
-	for (const [where, c] of old) {
-		const [s, now] = [state(c), read.get(where)];
-		if (!now) problems.push(`${key(s)} at ${where} was not read, so BDS is not shown to upgrade it`);
+	const names = new Set([...palette.values()].map((c) => state(c).name));
+	const states = [...old].map(([where, c]) => [where, state(c)]);
+	const lacked = new Map();
+	for (const [where, s] of states) {
+		if (names.has(s.name) || s.name === UNKNOWN) continue;
+		const now = read.get(where);
+		lacked.set(s.name, (lacked.get(s.name) ?? true) && Boolean(now) && key(now) === key(s));
+	}
+	for (const [where, s] of states) {
+		const now = read.get(where);
+		if (lacked.get(s.name)) (kept.get(s.name) || kept.set(s.name, new Set()).get(s.name)).add(key(s));
+		else if (!now) problems.push(`${key(s)} at ${where} was not read, so BDS is not shown to upgrade it`);
 		else if (pairs.has(key(s)) && key(pairs.get(key(s)).now) !== key(now)) problems.push(`${key(s)} was read as ${key(pairs.get(key(s)).now)} and as ${key(now)}`);
 		else if (!have.has(key(now)) || (now.name === UNKNOWN && s.name !== UNKNOWN)) problems.push(`${key(s)} at ${where} was read as ${key(now)}, which the new build's palette does not hold as a block`);
 		else pairs.set(key(s), { old: s, now });
 	}
 	for (const where of read.keys()) if (!old.has(where)) problems.push(`${where} was read, and the old level holds nothing there`);
-	return { pairs: [...pairs.values()], problems };
+	const total = new Set(states.map(([, s]) => key(s))).size;
+	const saved = [...kept].sort(byName).map(([n, ks]) => [n, ks.size]);
+	const left = total - pairs.size - saved.reduce((n, [, k]) => n + k, 0);
+	if (left) problems.push(`${left} of ${total} old states are neither paired nor kept as saved`);
+	return { pairs: [...pairs.values()], problems, kept: saved, total };
 }
 
 function main(argv, log = (s) => process.stdout.write(`${s}\n`)) {
 	const a = parseArgs(argv);
 	const [old, palette] = [a.old, a.new].map((d) => level(leveldb.read(path.join(d, 'level', 'db'))));
 	const { read, errors } = session(a.session);
-	const { pairs, problems } = check(old, read, palette);
+	const { pairs, problems, kept, total } = check(old, read, palette);
 	const version = [...palette.values()].reduce((m, c) => Math.max(m, field(c, 'version')), 0);
 	const { schema, how } = derive(pairs, version);
 	for (const p of pairs) if (apply(schema, p.old) !== canon(p.now.name, props(p.now.states))) problems.push(`${key(p.old)} upgrades by the schema to ${apply(schema, p.old)}, and BDS read ${key(p.now)}`);
@@ -204,10 +221,12 @@ function main(argv, log = (s) => process.stdout.write(`${s}\n`)) {
 	fs.rmSync(a.out, { force: true });
 	if (match) fs.writeFileSync(a.out, `${JSON.stringify(schema, null, 4)}\n`);
 	const failed = [...errors, ...problems];
+	const saved = kept.reduce((n, [, k]) => n + k, 0);
 	const text = [
-		`BDS ${buildOf(a.new)} upgrading BDS ${OLD}'s level, read in ${path.resolve(a.session)}: ${pairs.length} of ${new Set([...old.values()].map((c) => key(state(c)))).size} states paired, version ${schema.maxVersionMajor}.${schema.maxVersionMinor}.${schema.maxVersionPatch}.${schema.maxVersionRevision}`,
+		`BDS ${buildOf(a.new)} upgrading BDS ${OLD}'s level, read in ${path.resolve(a.session)}: ${pairs.length} of ${total} states paired${saved ? `, ${saved} kept as saved` : ''}, version ${schema.maxVersionMajor}.${schema.maxVersionMinor}.${schema.maxVersionPatch}.${schema.maxVersionRevision}`,
 		failed.length ? `run: MISMATCH (${failed.length})` : 'run: holds',
 		...failed.map((s) => `  ${s}`),
+		...(kept.length ? [`kept as saved, blocks the new build lacks (${kept.length}):`, ...kept.map(([n, k]) => `  ${n}: ${k} ${k === 1 ? 'state' : 'states'}`)] : []),
 		`by block (${Object.keys(how).length}):`,
 		...Object.entries(how).map(([n, h]) => `  ${n}: ${h}`),
 		match ? `MATCH, written to ${a.out}` : 'MISMATCH, nothing written',

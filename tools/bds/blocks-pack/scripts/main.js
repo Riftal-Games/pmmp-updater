@@ -23,8 +23,13 @@ import { builds, cell, locker, permutations, position, site, slot } from './perm
 // nothing. One chat line, RIFTAL_DONE or RIFTAL_ERROR, then ends the session. Its RIFTAL_
 // log lines go to bds.log, which run.sh copies to /out/placed.log, printing of them only a
 // failed session's error names and unloaded chunks.
+// Before it sets any block, it copies each state it read into the structure UPGRADED and
+// the leftover row into COPY, for blocks-upgrade.js: run.sh's stop saves the level, and
+// BDS writes its own NBT of each, which a Script API key does not give.
 const NAME = 'riftal:blocks';
+const UPGRADED = 'riftal:upgraded';
 const LEFTOVER = { x: 16, y: 260, z: -48 };
+const COPY = { ...LEFTOVER, z: LEFTOVER.z + 2 };
 const TICKING = 'riftal_blocks';
 // The chunks place() reads or sets a block in: the leftover row's, 1,-3, and every slot's,
 // x 1 to 3 by z -2 to 2, as one rectangle of chunks, then those of every site and cell.
@@ -167,6 +172,19 @@ async function again(dim, redo, perms) {
 	return placed.length;
 }
 
+// COPY lies in the leftover row's chunk, which CHUNKS keeps ticking, and in no slot's.
+async function copy(dim, size, from) {
+	const to = world.structureManager.createEmpty(UPGRADED, size, StructureSaveMode.World);
+	await job((function* () {
+		for (const [source, p] of from) {
+			if (source.structure) to.setBlockPermutation(source.structure, p);
+			else dim.getBlock({ ...COPY, x: source.level.x }).setPermutation(p);
+			yield;
+		}
+	})());
+	to.saveToWorld();
+}
+
 async function place(dim, structure) {
 	await ticking(dim, CHUNKS, TICKING);
 	const from = [];
@@ -179,6 +197,7 @@ async function place(dim, structure) {
 		}
 	})());
 	for (let x = LEFTOVER.x, p; (p = dim.getBlock({ ...LEFTOVER, x }).permutation).type.id !== 'minecraft:air'; x++) from.push([{ level: { ...LEFTOVER, x } }, p]);
+	await copy(dim, structure.size, from);
 	const put = (at, [source, p]) => {
 		dim.getBlock(at).setPermutation(p);
 		log('PLACED', { at, ...source, key: key(p) });

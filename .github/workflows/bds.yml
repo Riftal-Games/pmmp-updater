@@ -8,8 +8,8 @@ name: BDS
 # Nothing is published. BDS, its tools and its output stay under RUNNER_TEMP, removed
 # after every run, so nothing of Mojang's is committed, uploaded or kept. With compare,
 # the job runs blocks-compare.js on the two outputs before they are removed. With upgrade
-# as well, it runs the build on 1.26.60.6's saved level and blocks-upgrade.js on what that
-# session reads, and the schema it writes on a MATCH is removed with the rest.
+# as well, it runs the build on 1.26.60.6's saved level and blocks-upgrade.js on the level
+# that session saves, and the schema it writes on a MATCH is removed with the rest.
 #
 # Started by hand only, so a run is always someone's choice of build. The pull_request
 # trigger exists so GitHub lists this workflow for a dispatch from a branch other than

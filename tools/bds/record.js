@@ -18,7 +18,8 @@
 // block updates BDS sends of them.
 // --upgrade-from 1.26.60.6 runs that session alone, of a 1.26.70.<n> build on the level
 // 1.26.60.6's --blocks run saved, which BDS upgrades as it loads it, and writes to
-// <cache>/upgrade/<build>/ the placed.log blocks-upgrade.js pairs that level's states with.
+// <cache>/upgrade/<build>/ its placed.log and session-level, the level BDS saves as it stops,
+// whose NBT blocks-upgrade.js pairs that level's states with.
 //
 // Run it where docker is local, as inspect.js says.
 

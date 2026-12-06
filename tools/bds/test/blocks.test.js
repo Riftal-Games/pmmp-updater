@@ -8,6 +8,7 @@ const { spawnSync } = require('child_process');
 const fx = require('../../test-support/fixtures');
 const record = require('../record');
 const tracer = require('../tracer');
+const up = require('../blocks-upgrade');
 
 const PACK = path.join(__dirname, '..', 'blocks-pack');
 const RUN = fs.readFileSync(path.join(__dirname, '..', 'blocks-run.sh'), 'utf8');
@@ -66,10 +67,12 @@ test('the pack sends its one chat line only through end, which sends at most onc
 // one fixture block, with the events, queued runs and command registry the test drives.
 // getBlock reads nothing at a position `unloaded` holds, and `trail` lists in order each
 // command the pack runs, each read that found no block and each block it sets or places
-// from a structure, which a later read finds as hold gives it.
+// from a structure, which a later read finds as hold gives it. created lists each structure
+// the pack creates, with what it sets in it and whether it saved it, and blocks holds the
+// level's blocks by position, which a test may fill before the start.
 let runs = 0;
 async function packRun(source, unloaded = () => false, hold = (p) => p, block = undefined) {
-	const [placed, said, queued, events, commands, logged, trail] = [[], [], [], {}, [], [], []];
+	const [placed, said, queued, events, commands, logged, trail, created] = [[], [], [], {}, [], [], [], []];
 	const air = { type: { id: 'minecraft:air' }, getAllStates: () => ({}) };
 	const stone = { type: { id: 'fixture:stone' }, getAllStates: () => ({}) };
 	const [n, blocks] = [++runs, new Map()];
@@ -95,8 +98,9 @@ async function packRun(source, unloaded = () => false, hold = (p) => p, block = 
 			getDimension: () => ({ getBlock, runCommand: (c) => trail.push(`command ${c}`) }),
 			structureManager: {
 				get: () => ({ size: { x: 1, y: 1, z: 1 }, getBlockPermutation: () => block ?? stone }),
-				createEmpty: () => {
-					const one = { setBlockPermutation: (_, p) => { one.p = p; } };
+				createEmpty: (name, size, mode) => {
+					const one = { name, size, mode, set: [], saved: false, setBlockPermutation: (at, p) => { one.p = p; one.set.push([at, p.type.id]); }, saveToWorld: () => { one.saved = true; } };
+					created.push(one);
 					return one;
 				},
 				place: (one, _, at) => { trail.push(`place ${one.p.type.id}`); placed.push([at, one.p.type.id]); blocks.set(JSON.stringify(at), hold(one.p)); },
@@ -106,7 +110,7 @@ async function packRun(source, unloaded = () => false, hold = (p) => p, block = 
 		},
 	};
 	const url = (s) => `data:text/javascript;base64,${Buffer.from(s).toString('base64')}`;
-	const server = url(`const f = globalThis.riftalPack${n}; export const { CommandPermissionLevel, CustomCommandStatus, system, world } = f; export const [BlockPermutation, BlockStates, BlockTypes, StructureSaveMode] = [{ resolve: (id) => ({ type: { id }, getAllStates: () => ({}) }) }, {}, {}, { Memory: 'Memory' }];`);
+	const server = url(`const f = globalThis.riftalPack${n}; export const { CommandPermissionLevel, CustomCommandStatus, system, world } = f; export const [BlockPermutation, BlockStates, BlockTypes, StructureSaveMode] = [{ resolve: (id) => ({ type: { id }, getAllStates: () => ({}) }) }, {}, {}, { Memory: 'Memory', World: 'World' }];`);
 	const perms = url(fs.readFileSync(path.join(PACK, 'scripts', 'permutations.js'), 'utf8'));
 	const main = source.replace("from '@minecraft/server'", `from '${server}'`).replace("from './permutations.js'", `from '${perms}'`);
 	await import(url(`const console = globalThis.riftalPack${n}.console;\n${main}`));
@@ -115,7 +119,7 @@ async function packRun(source, unloaded = () => false, hold = (p) => p, block = 
 		while (queued.length) queued.shift()();
 		for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 	};
-	return { placed, said, events, commands, logged, trail, settle };
+	return { placed, said, events, commands, logged, trail, settle, created, blocks };
 }
 
 // A run of the pack on a level holding block, started by the tracer's START once it has loaded.
@@ -217,6 +221,21 @@ test('a state BDS did not hold is placed from a structure alone and in each cell
 		'command tickingarea remove riftal_blocks_again',
 		'command tickingarea remove riftal_blocks',
 	]);
+	assert.deepEqual(p.said, ['RIFTAL_DONE']);
+});
+
+// blocks-upgrade.js pairs the old level with BDS's own NBT of what the session read, never
+// with a Script API key (pmmp-updater#10, issuecomment-7466354090).
+test('before it sets any block, the pack copies each state it read into a saved riftal:upgraded and the leftover row into COPY, where blocks-upgrade.js reads them', async () => {
+	const p = await packRun(MAIN);
+	p.blocks.set(JSON.stringify({ x: 16, y: 260, z: -48 }), { type: { id: 'fixture:void' }, getAllStates: () => ({}) });
+	p.events.worldLoad();
+	p.commands[0][1]({});
+	await p.settle();
+	const copies = p.created.filter((s) => s.name === up.UPGRADED);
+	assert.deepEqual(copies.map(({ size, mode, set, saved }) => ({ size, mode, set, saved })), [{ size: { x: 1, y: 1, z: 1 }, mode: 'World', set: [[{ x: 0, y: 0, z: 0 }, 'fixture:stone']], saved: true }]);
+	assert.deepEqual(p.placed[0], [up.COPY, 'fixture:void']);
+	assert.deepEqual(up.COPY, { x: 16, y: 260, z: -46 });
 	assert.deepEqual(p.said, ['RIFTAL_DONE']);
 });
 

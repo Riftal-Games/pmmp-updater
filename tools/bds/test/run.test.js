@@ -95,6 +95,23 @@ test('pack_errors prints of the first three RIFTAL_ERROR lines only the error\'s
 	].join('\n'));
 });
 
+// blocks-upgrade.js reads the NBT BDS saves of the session's level (pmmp-updater#10,
+// issuecomment-7466354090), which only BDS's own stop writes whole.
+test('with blocks, run.sh gives BDS a console fifo, stops BDS by its stop command after the session and copies the saved level to /out/session-level, apart from /out/level', () => {
+	const lines = RUN.split('\n');
+	const setup = RUN.indexOf('if [ -n "$blocks" ]; then\n\tmkdir -p');
+	assert.equal(RUN.lastIndexOf('\nconsole=/dev/null\n', setup) + 19, setup);
+	assert.match(RUN.slice(setup, RUN.indexOf('\nfi\n', setup)), /\n\tmkfifo console\n\tconsole=console$/);
+	const launch = lines.indexOf('LD_LIBRARY_PATH=. ./bedrock_server <"$console" >bds.log 2>&1 &');
+	assert.deepEqual(lines.slice(launch + 1, launch + 3), ['bds=$!', '[ -z "$blocks" ] || exec 3>console']);
+	const stop = RUN.indexOf('\techo stop >&3 || status=1');
+	assert.ok(stop > RUN.indexOf('sockets "after the session"'));
+	assert.ok(stop < RUN.indexOf(`timeout 60 bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 1; done' _ "$bds" || status=1`));
+	assert.ok(RUN.indexOf('\tcp -r worlds/riftal_blocks /out/session-level || status=1') > RUN.indexOf('_ "$bds" || status=1'));
+	assert.ok(RUN.indexOf('/out/session-level') < RUN.indexOf(">/out/placed.log"));
+	assert.equal(RUN.match(/^[^#\n]*\/out\/level/gm), null);
+});
+
 test('run.sh parses', { skip: process.platform === 'win32' && 'bash -n needs a POSIX shell' }, () => {
 	assert.equal(spawnSync('bash', ['-n', SCRIPT]).status, 0);
 });

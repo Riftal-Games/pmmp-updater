@@ -7,7 +7,9 @@ name: BDS
 # this runner's sidecar, where run.sh refuses the session on any way off that network.
 # Nothing is published. BDS, its tools and its output stay under RUNNER_TEMP, removed
 # after every run, so nothing of Mojang's is committed, uploaded or kept. With compare,
-# the job runs blocks-compare.js on the two outputs before they are removed.
+# the job runs blocks-compare.js on the two outputs before they are removed. With upgrade
+# as well, it runs the build on 1.26.60.6's saved level and blocks-upgrade.js on the level
+# that session saves, and the schema it writes on a MATCH is removed with the rest.
 #
 # Started by hand only, so a run is always someone's choice of build. The pull_request
 # trigger exists so GitHub lists this workflow for a dispatch from a branch other than
@@ -40,6 +42,10 @@ on:
         description: 1.26.60.6's zip sha256 for compare, refused on any other. Empty runs on whatever downloads and logs its hash
         type: string
         default: ""
+      upgrade:
+        description: With compare and a 1.26.70.<n> build, run the build on 1.26.60.6's saved level, then blocks-upgrade.js on what it reads
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/bds.yml
@@ -68,6 +74,12 @@ jobs:
           node --version
           node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'
 
+      - name: Refuse upgrade without compare
+        if: inputs.upgrade && !inputs.compare
+        run: |
+          echo "upgrade needs compare, whose two blocks runs it reads" >&2
+          exit 2
+
       - name: Record a session against BDS
         if: ${{ !inputs.compare }}
         env:
@@ -85,20 +97,27 @@ jobs:
       # the old palette's before the comparison reads it.
       - name: Record BDS 1.26.60.6's blocks
         if: inputs.compare
+        id: old
         env:
           BUILD: ${{ inputs.build }}
           OLD_SHA256: ${{ inputs.old_sha256 }}
+          UPGRADE: ${{ inputs.upgrade }}
         run: |
           if [ "$BUILD" = 1.26.60.6 ]; then
             echo "compare needs a build other than 1.26.60.6, the old palette's own" >&2
             exit 2
           fi
+          case "${UPGRADE:-} $BUILD" in
+            "true 1.26.70."*) ;;
+            "true "*) echo "upgrade needs a 1.26.70.<n> build, which blocks-upgrade.js upgrades 1.26.60.6's level to" >&2; exit 2 ;;
+          esac
           set -- --build 1.26.60.6 --channel release --cache "$RUNNER_TEMP/bds" --blocks
           if [ -n "$OLD_SHA256" ]; then set -- "$@" --sha256 "$OLD_SHA256"; fi
           node tools/bds/record.js "$@"
 
       - name: Record the build's blocks
         if: inputs.compare
+        id: new
         env:
           BUILD: ${{ inputs.build }}
           CHANNEL: ${{ inputs.channel }}
@@ -117,6 +136,29 @@ jobs:
           set -- --old "$RUNNER_TEMP/bds/blocks/1.26.60.6" --new "$RUNNER_TEMP/bds/blocks/$BUILD"
           if [ "$BUILD" = 1.26.63.1 ]; then set -- "$@" --control; fi
           node tools/bds/blocks-compare.js "$@"
+
+      # These run whatever the compare gave, so one run shows both verdicts. BDS upgrades
+      # 1.26.60.6's level as it loads it, and the pack logs what it reads at each position.
+      - name: Record the build on 1.26.60.6's level
+        id: upgrade
+        if: inputs.upgrade && !cancelled() && steps.old.outcome == 'success' && steps.new.outcome == 'success'
+        env:
+          BUILD: ${{ inputs.build }}
+          CHANNEL: ${{ inputs.channel }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -- --build "$BUILD" --channel "$CHANNEL" --cache "$RUNNER_TEMP/bds" --upgrade-from 1.26.60.6
+          if [ -n "$SHA256" ]; then set -- "$@" --sha256 "$SHA256"; fi
+          node tools/bds/record.js "$@"
+
+      # Exit 1 is a MISMATCH and 2 a refusal, and either one fails the job.
+      - name: Derive and check the block upgrade schema
+        if: steps.upgrade.outcome == 'success' && !cancelled()
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          set -- --old "$RUNNER_TEMP/bds/blocks/1.26.60.6" --new "$RUNNER_TEMP/bds/blocks/$BUILD" --session "$RUNNER_TEMP/bds/upgrade/$BUILD"
+          node tools/bds/blocks-upgrade.js "$@"
 
       - name: Remove BDS and its output
         if: always()

@@ -61,10 +61,15 @@ for kv in online-mode=false allow-list=false ${transport:+"$transport"} enable-l
 	sed -i "s/^${kv%%=*}=.*/$kv/" server.properties
 	grep -qx "$kv" server.properties || { echo "server.properties has no ${kv%%=*} key" >&2; exit 1; }
 done
+# With blocks, BDS reads its console from a fifo, so that its own stop ends the session and
+# saves the level, with blocks-pack's copy of each state it read in BDS's own NBT.
+console=/dev/null
 if [ -n "$blocks" ]; then
 	mkdir -p worlds
 	cp -r /level worlds/riftal_blocks
 	cp -r /tool/blocks-pack behavior_packs/riftal_blocks
+	mkfifo console
+	console=console
 fi
 
 sockets() {
@@ -86,7 +91,9 @@ pack_errors() {
 	grep -a 'RIFTAL_ERROR' "$1" | head -n 3 | grep -oE '"name":"[A-Za-z][A-Za-z0-9_]{0,63}"|chunk -?[0-9]{1,3},-?[0-9]{1,3} never loaded' >&2 || true
 }
 
-LD_LIBRARY_PATH=. ./bedrock_server </dev/null >bds.log 2>&1 &
+LD_LIBRARY_PATH=. ./bedrock_server <"$console" >bds.log 2>&1 &
+bds=$!
+[ -z "$blocks" ] || exec 3>console
 if ! timeout 180 bash -c 'until grep -q "Server started" bds.log; do sleep 1; done'; then
 	bds_log
 	exit 1
@@ -103,6 +110,14 @@ seconds=120
 [ -z "$blocks" ] || seconds=300
 timeout "$seconds" "$node" /tool/tracer.js --protocol-info /proto/protocol_info.json --out /out --transport "$4" ${blocks:+--blocks --deadline 280} || status=$?
 sockets "after the session"
+# The saved level goes to /out/session-level, apart from the level /out may already hold,
+# the one the session loaded. A stop written after BDS has exited is a failed write.
+if [ -n "$blocks" ]; then
+	trap '' PIPE
+	echo stop >&3 || status=1
+	timeout 60 bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 1; done' _ "$bds" || status=1
+	cp -r worlds/riftal_blocks /out/session-level || status=1
+fi
 # The pack's lines name BDS's blocks and states, so they go to /out, and of a failed
 # session's only what pack_errors keeps is printed.
 [ -z "$blocks" ] || grep -a 'RIFTAL_' bds.log >/out/placed.log || status=1

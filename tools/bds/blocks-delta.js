@@ -12,7 +12,10 @@
 //
 // A state is a compound as leveldb.nbt yields it, [[key, tag type, value], ...], holding
 // name, states and version. `sent` pairs a state with the ID BDS sent for it, and holds
-// only states BDS kept when placed: which those are is the run's to decide.
+// only states BDS kept when placed: which those are is the run's to decide. `derived` pairs a
+// state of a changed block BDS did not keep with the ID blocks-layout.derive() gives it under
+// the steward's ruling on #10, issuecomment-7465303526. A derived state is neither kept nor
+// inherited, and it leaves items a, d and f.
 
 const samples = require('./samples');
 
@@ -99,7 +102,12 @@ function blocks(palette) {
 	return m;
 }
 
-function build({ base, oldPalette, newPalette, sent }) {
+// The blocks whose state sets differ between two palettes.
+function changedOf(was, now) {
+	return new Set([...was.keys(), ...now.keys()].filter((n) => !was.has(n) || !now.has(n) || was.get(n).size !== now.get(n).size || [...now.get(n)].some((k) => !was.get(n).has(k))));
+}
+
+function build({ base, oldPalette, newPalette, sent, derived = [] }) {
 	const entries = new Map();
 	for (const c of newPalette) {
 		const [k, e] = [key(c), [field(c, 'name'), field(c, 'states'), field(c, 'version')]];
@@ -107,7 +115,7 @@ function build({ base, oldPalette, newPalette, sent }) {
 		entries.set(k, e);
 	}
 	const [was, now] = [blocks(oldPalette), blocks(newPalette)];
-	const changed = new Set([...was.keys(), ...now.keys()].filter((n) => !was.has(n) || !now.has(n) || was.get(n).size !== now.get(n).size || [...now.get(n)].some((k) => !was.get(n).has(k))));
+	const changed = changedOf(was, now);
 	const ours = new Map();
 	base.forEach((c, id) => ours.has(key(c)) || ours.set(key(c), id));
 
@@ -130,8 +138,19 @@ function build({ base, oldPalette, newPalette, sent }) {
 		else refuse(k, `was sent as ${id}, which ${list[id]} holds`);
 	}
 	const kept = new Set([...ids].filter(([k, id]) => list[id] === k).map(([k]) => k));
+	const made = new Map();
+	for (const [c, id] of derived) {
+		const k = key(c);
+		if (made.has(k)) b.push(`${k} was derived at ${made.get(k)} and at ${id}`);
+		else if (ids.has(k) || !entries.has(k) || !changed.has(nameOf(k)) || !Number.isInteger(id) || id < 0 || id >= entries.size) b.push(`${k} was derived at ${id}, and only an unsent state of a changed block in the new palette takes a derived ID`);
+		else if (list[id] !== null) b.push(`${k} was derived at ${id}, which ${list[id]} holds`);
+		else {
+			list[id] = k;
+			made.set(k, id);
+		}
+	}
 	const rank = (k) => (ours.has(k) ? ours.get(k) : base.length);
-	const inherited = [...entries.keys()].filter((k) => !kept.has(k)).sort((x, y) => rank(x) - rank(y));
+	const inherited = [...entries.keys()].filter((k) => !kept.has(k) && !made.has(k)).sort((x, y) => rank(x) - rank(y));
 	for (let i = 0, id = 0; i < inherited.length; i++, id++) {
 		while (list[id] !== null) id++;
 		list[id] = inherited[i];
@@ -183,14 +202,14 @@ function build({ base, oldPalette, newPalette, sent }) {
 	}
 	const blocksOut = Object.fromEntries([...byBlock].sort(([x], [y]) => (x < y ? -1 : 1)));
 	const items = {
-		a: [...entries.keys()].filter((k) => changed.has(nameOf(k)) && !ids.has(k)).map((k) => `${k} was not sent, and its block changed`),
+		a: [...entries.keys()].filter((k) => changed.has(nameOf(k)) && !ids.has(k) && !made.has(k)).map((k) => `${k} was not sent, and its block changed`),
 		b,
 		c: list.flatMap((k, id) => (k === null ? [`${id} names no state`] : [])),
 		d,
-		f: Object.values(blocksOut).flatMap((x) => x.added.filter((s) => s.id === null).map((s) => `${s.state} was added and has no sent ID`)),
+		f: Object.values(blocksOut).flatMap((x) => x.added.filter((s) => s.id === null && !made.has(s.state)).map((s) => `${s.state} was added and has no sent ID`)),
 	};
 	const match = [...Object.values(items), order, differ].every((x) => x.length === 0);
-	const report = { match, states: list.length, kept: kept.size, inherited: inherited.length, items, order, base: differ, blocks: blocksOut };
+	const report = { match, states: list.length, kept: kept.size, derived: made.size, inherited: inherited.length, items, order, base: differ, blocks: blocksOut };
 	return { states: list.map((k) => (k === null ? null : entries.get(k))), report };
 }
 
@@ -206,7 +225,7 @@ function control(got, ours) {
 }
 
 function render(r) {
-	const lines = [`${r.states} IDs: ${r.kept} at the ID BDS sent, ${r.inherited} in our order`];
+	const lines = [`${r.states} IDs: ${r.kept} at the ID BDS sent, ${r.derived ? `${r.derived} derived from the layout, ` : ''}${r.inherited} in our order`];
 	const part = (label, failed, what) => lines.push(failed.length ? `${label}: ${what} (${failed.length})` : `${label}: holds`, ...failed.map((s) => `  ${s}`));
 	for (const [item, failed] of Object.entries(r.items)) part(item, failed, 'MISMATCH');
 	part('order rule', r.order, 'REVERSED, our file no longer predicts BDS\'s order');
@@ -221,4 +240,6 @@ function render(r) {
 	return [...lines, r.match ? 'MATCH' : 'NOT MATCH'].join('\n');
 }
 
-module.exports = { key, encode, decode, build, control, render };
+const changed = (oldPalette, newPalette) => changedOf(blocks(oldPalette), blocks(newPalette));
+
+module.exports = { key, encode, decode, changed, build, control, render };

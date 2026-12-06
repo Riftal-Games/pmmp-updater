@@ -17,7 +17,8 @@ test('run.sh refuses a node_modules Node would load before the locked packages, 
 
 test('run.sh sets BDS and the tracer to the transport record.js names, with LAN visibility off and hashed block network IDs but for blocks', () => {
 	assert.match(RUN, /^hashes=true\n\[ -z "\$blocks" \] \|\| hashes=false$/m);
-	assert.match(RUN, /^for kv in online-mode=false allow-list=false "transport=\$4" enable-lan-visibility=false "block-network-ids-are-hashes=\$hashes" \$\{blocks:\+level-name=riftal_blocks tick-distance=4 content-log-console-output-enabled=true\}; do$/m);
+	assert.match(RUN, /^transport="transport=\$4"$/m);
+	assert.match(RUN, /^for kv in online-mode=false allow-list=false \$\{transport:\+"\$transport"\} enable-lan-visibility=false "block-network-ids-are-hashes=\$hashes" \$\{blocks:\+level-name=riftal_blocks tick-distance=4 content-log-console-output-enabled=true\}; do$/m);
 	assert.match(RUN, /tracer\.js --protocol-info \/proto\/protocol_info\.json --out \/out --transport "\$4" \$\{blocks:\+--blocks --deadline 280\}/);
 });
 
@@ -36,6 +37,25 @@ test('run.sh writes and checks each key, hashed block network IDs without blocks
 	assert.match(run('')[2], /^block-network-ids-are-hashes=true\nlevel-name=x\ntick-distance=x\n/m);
 	assert.deepEqual(run('false').slice(0, 2), [1, 'run.sh: the fifth argument is blocks or nothing']);
 	assert.deepEqual(run('blocks', 'block-network-ids-are-hashes').slice(0, 2), [1, 'server.properties has no block-network-ids-are-hashes key']);
+});
+
+// 1.26.63.1's server.properties carries a transport key; 1.26.70.26's has none, nor
+// server-portv6 or server-udp-ports, and describes NetherNet signalling alone.
+test('run.sh writes the transport key where the file has one, and without one runs NetherNet only', { skip: process.platform === 'win32' && 'bash needs a POSIX shell' }, () => {
+	const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'run-transport-'));
+	const loop = RUN.slice(RUN.indexOf('blocks=${5:-}'), RUN.indexOf('if [ -n "$blocks" ]'));
+	const run = (keys, transport) => {
+		fs.writeFileSync(path.join(dir, 'server.properties'), keys.map((k) => `${k}=x\n`).join(''));
+		const r = spawnSync('bash', ['-c', `set -euo pipefail; set -- b n s ${transport}; ${loop}`], { cwd: dir, encoding: 'utf8' });
+		return [r.status, r.stderr.trim(), fs.readFileSync(path.join(dir, 'server.properties'), 'utf8')];
+	};
+	const control = ['online-mode', 'allow-list', 'server-portv6', 'server-udp-ports', 'transport', 'enable-lan-visibility', 'block-network-ids-are-hashes'];
+	const preview = control.filter((k) => !['server-portv6', 'server-udp-ports', 'transport'].includes(k));
+	assert.deepEqual(run(control, 'nethernet'), [0, '', 'online-mode=false\nallow-list=false\nserver-portv6=x\nserver-udp-ports=x\ntransport=nethernet\nenable-lan-visibility=false\nblock-network-ids-are-hashes=true\n']);
+	assert.equal(run(control, 'raknet')[2].match(/^transport=.*$/m)[0], 'transport=raknet');
+	assert.deepEqual(run(preview, 'nethernet'), [0, '', 'online-mode=false\nallow-list=false\nenable-lan-visibility=false\nblock-network-ids-are-hashes=true\n']);
+	assert.deepEqual(run(preview, 'raknet').slice(0, 2), [1, 'server.properties has no transport key, so BDS runs NetherNet only']);
+	assert.deepEqual(run(preview.filter((k) => k !== 'online-mode'), 'nethernet').slice(0, 2), [1, 'server.properties has no online-mode key']);
 });
 
 test('run.sh, after Server started, dumps each socket with its peer, then stops BDS and exits 1 before the session on IPv6, an outside connect or an outside name', { skip: process.platform === 'win32' && 'bash needs a POSIX shell' }, () => {

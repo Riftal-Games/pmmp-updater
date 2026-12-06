@@ -42,6 +42,8 @@ cd bds
 
 # BDS still listens with transport=raknet, though it logs that only NetherNet takes logins.
 # A key Mojang renames would otherwise leave its default in place, online mode included.
+# From 1.26.70 the file has no transport key and describes NetherNet alone, so only a
+# NetherNet session runs without one.
 # Hashed block network IDs name a state with no palette of BDS's, which decode.js needs.
 # With "blocks", the IDs are sequential, each a state's index, and the level blocks-run.sh
 # saved, at /level, is loaded with blocks-pack; tick-distance=4 is the radius the chunks
@@ -50,7 +52,12 @@ blocks=${5:-}
 [[ -z $blocks || $blocks = blocks ]] || { echo "run.sh: the fifth argument is blocks or nothing" >&2; exit 1; }
 hashes=true
 [ -z "$blocks" ] || hashes=false
-for kv in online-mode=false allow-list=false "transport=$4" enable-lan-visibility=false "block-network-ids-are-hashes=$hashes" ${blocks:+level-name=riftal_blocks tick-distance=4 content-log-console-output-enabled=true}; do
+transport="transport=$4"
+if ! grep -q '^transport=' server.properties; then
+	[ "$4" = nethernet ] || { echo "server.properties has no transport key, so BDS runs NetherNet only" >&2; exit 1; }
+	transport=
+fi
+for kv in online-mode=false allow-list=false ${transport:+"$transport"} enable-lan-visibility=false "block-network-ids-are-hashes=$hashes" ${blocks:+level-name=riftal_blocks tick-distance=4 content-log-console-output-enabled=true}; do
 	sed -i "s/^${kv%%=*}=.*/$kv/" server.properties
 	grep -qx "$kv" server.properties || { echo "server.properties has no ${kv%%=*} key" >&2; exit 1; }
 done

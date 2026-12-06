@@ -22,6 +22,12 @@
 // MATCH, beside blocks-report.txt. Without --dump, decode.php runs on the target's
 // capture.bin, so run it where docker is local, as inspect.js says.
 //
+// On a 1.26.70 target, a changed block's states BDS did not keep may take the IDs the
+// layout rule gives them, by blocks-layout.derive() under the steward's ruling on #10,
+// issuecomment-7465303526. sent() collects BDS's first update at every slot of every pass
+// for ii's test. With --control the run derives nothing and fails on any block v's
+// leave-out decides differently from our file.
+//
 // The control's capture is protocol 2225 and decodes with the 2225 package we ship, read
 // from a pinned main commit, under the steward's ruling on #78, issuecomment-7331072244:
 // this repository's own package may lay out the version in progress, and hard rule 2 gives
@@ -38,6 +44,7 @@ const util = require('util');
 const { spawnSync } = require('child_process');
 const decode = require('./decode');
 const delta = require('./blocks-delta');
+const layout = require('./blocks-layout');
 const leveldb = require('./leveldb');
 const samples = require('./samples');
 const upgrade = require('./blocks-upgrade');
@@ -149,8 +156,9 @@ function palette(dir) {
 }
 
 // The states BDS kept when placed, each with the ID it sent, as build() takes them. kept
-// counts them by how the pack placed them, set if it names no way.
-function sent(dir, dump, now, problems, notKept, kept = new Map()) {
+// counts them by how the pack placed them, set if it names no way. firsts gathers, by state,
+// the first update at each slot the state was placed at, kept there or not.
+function sent(dir, dump, now, problems, notKept, kept = new Map(), firsts = new Map()) {
 	const file = path.join(dir, 'placed.log');
 	const ls = lines(file);
 	const placed = ls.filter(([k]) => k === 'PLACED').map(([, v]) => v);
@@ -183,6 +191,7 @@ function sent(dir, dump, now, problems, notKept, kept = new Map()) {
 		ks.forEach(([k, from, how], i) => {
 			const s = shares[i];
 			const named = `${k} at ${where}${how ? ` by ${how}` : ''}`;
+			if (now.at.has(from)) at(firsts, delta.key(now.at.get(from))).push({ id: s[0], where, how: how || 'set' });
 			if (!(s.length && s.every((id) => id === s[0]))) notKept.push(`${named}: ${s.length ? `sent as ${[...new Set(s)].join(' and ')}` : 'no update of its own'}`);
 			else if (held.has(`${where} ${k}`)) notKept.push(`${named}: BDS held ${held.get(`${where} ${k}`)} there`);
 			else if (!now.at.has(from)) problems.push(`${k} was placed from ${from}, where the level holds no block`);
@@ -208,10 +217,13 @@ function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync
 	const ours = fs.readFileSync(a.base);
 	const base = delta.decode(ours);
 	const [old, now] = [palette(a.old), palette(a.new)];
-	const [problems, notKept, kept] = [[], [], new Map()];
-	const r = delta.build({ base, oldPalette: old.states, newPalette: now.states, sent: sent(a.new, dump, now, problems, notKept, kept) });
+	const [problems, notKept, kept, firsts] = [[], [], new Map(), new Map()];
+	const pairs = sent(a.new, dump, now, problems, notKept, kept, firsts);
+	const changed = delta.changed(old.states, now.states);
+	const d = layout.derive({ base, newPalette: now.states, changed, sent: pairs, firsts, control: a.control });
+	const r = delta.build({ base, oldPalette: old.states, newPalette: now.states, sent: pairs, derived: d.derived });
 	const e = a.control ? delta.control(r.states, base) : [];
-	const match = !problems.length && r.report.match && !e.length;
+	const match = !problems.length && r.report.match && !e.length && !d.fails;
 	fs.rmSync(a.out, { force: true });
 	if (match) fs.writeFileSync(a.out, delta.encode(r.states));
 
@@ -222,6 +234,7 @@ function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync
 		...part('not kept, so not sent', notKept, 'listed'),
 		`kept at a slot, by how the pack placed it: ${[...kept].map(([how, n]) => `${how} ${n}`).join(', ') || 'none'}`,
 		delta.render(r.report),
+		layout.render(d),
 		...(a.control ? part('e, control', e, 'MISMATCH, not our file entry for entry') : []),
 		match ? `MATCH, written to ${a.out}` : 'MISMATCH, nothing written',
 	].join('\n');

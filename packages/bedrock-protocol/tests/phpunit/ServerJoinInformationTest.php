@@ -14,16 +14,18 @@ declare(strict_types=1);
 
 namespace pocketmine\network\mcpe\protocol;
 
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use pmmp\encoding\ByteBufferReader;
 use pmmp\encoding\ByteBufferWriter;
+use pmmp\encoding\DataDecodeException;
 use pocketmine\network\mcpe\protocol\types\ManagedChatJoinInfo;
 use pocketmine\network\mcpe\protocol\types\PresenceInfo;
 use pocketmine\network\mcpe\protocol\types\ServerJoinInformation;
 
 final class ServerJoinInformationTest extends TestCase{
 
-	private const BYTES = "\x00\x00\x01\x01\x01p\x01\x01";
+	private const BYTES = "\x00\x00\x01\x01\x01p\x01\x01\x00";
 
 	public function testManagedChatIsAPresencePrefixedBlockAfterPresence() : void{
 		$out = new ByteBufferWriter();
@@ -34,7 +36,31 @@ final class ServerJoinInformationTest extends TestCase{
 	public function testEnabledIsAPlainBool() : void{
 		$out = new ByteBufferWriter();
 		(new ServerJoinInformation(null, null, null, new ManagedChatJoinInfo(false)))->write($out);
-		self::assertSame("\x00\x00\x00\x01\x00", $out->getData());
+		self::assertSame("\x00\x00\x00\x01\x00\x00", $out->getData());
+	}
+
+	/**
+	 * v1.27.0-preview.22's managedChatJoinInfo: GlobalChatEnabled (1) is a plain bool after Enabled (0).
+	 */
+	#[TestWith([true, false, "\x01\x00"])]
+	#[TestWith([false, true, "\x00\x01"])]
+	#[TestWith([true, true, "\x01\x01"])]
+	#[TestWith([false, false, "\x00\x00"])]
+	public function testGlobalChatEnabledIsAPlainBoolAfterEnabled(bool $enabled, bool $globalChatEnabled, string $bytes) : void{
+		$out = new ByteBufferWriter();
+		(new ManagedChatJoinInfo($enabled, $globalChatEnabled))->write($out);
+		self::assertSame($bytes, $out->getData());
+
+		$in = new ByteBufferReader($bytes);
+		$decoded = ManagedChatJoinInfo::read($in);
+		self::assertSame($enabled, $decoded->isEnabled());
+		self::assertSame($globalChatEnabled, $decoded->isGlobalChatEnabled());
+		self::assertSame(0, $in->getUnreadLength());
+	}
+
+	public function testDecodeRejectsMissingGlobalChatEnabled() : void{
+		$this->expectException(DataDecodeException::class);
+		ManagedChatJoinInfo::read(new ByteBufferReader("\x01"));
 	}
 
 	public function testManagedChatAbsent() : void{
@@ -47,5 +73,6 @@ final class ServerJoinInformationTest extends TestCase{
 		$decoded = ServerJoinInformation::read(new ByteBufferReader(self::BYTES));
 		self::assertSame("p", $decoded->getPresenceInfo()?->getRichPresenceId());
 		self::assertTrue($decoded->getManagedChatJoinInfo()?->isEnabled());
+		self::assertFalse($decoded->getManagedChatJoinInfo()?->isGlobalChatEnabled());
 	}
 }

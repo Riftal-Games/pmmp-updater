@@ -11,9 +11,15 @@
 // With --items-out it compares nothing: it writes required_item_list.json from
 // ItemRegistryPacket, byte for byte as BedrockData stores it, to a path outside this
 // repository, and prints only counts.
+// With --blocks-out it compares nothing either: it writes data_driven_blocks.nbt from
+// StartGamePacket's block palette and voxel_shapes.json from VoxelShapesPacket, each byte
+// for byte as BedrockData stores it, into a directory outside this repository, and prints
+// for each of the five files core sends from these packets only whether ours is the same.
+// A client registers a vanilla data-driven block only from StartGamePacket, so a stale
+// data_driven_blocks.nbt shifts every block network ID after the first block it lacks.
 // Usage: node tools/bds/decode.js (--capture <capture.bin> | --dump <json>) [--image <image>]
 //   [--docker <command>] [--data-dir <dir>] [--protocol-dir <dir>] [--save-dump <json>]
-//   [--items-out <json>]
+//   [--items-out <json> | --blocks-out <dir>]
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -266,16 +272,56 @@ function phpErrors(stderr) {
 }
 
 function parseArgs(args) {
-	const { values: v } = util.parseArgs({ args, strict: true, options: { capture: { type: 'string' }, dump: { type: 'string' }, image: { type: 'string', default: IMAGE }, docker: { type: 'string', default: 'docker' }, 'data-dir': { type: 'string', default: path.join(pkg.REPO, 'packages', 'bedrock-data') }, 'protocol-dir': { type: 'string', default: PROTOCOL_DIR }, 'save-dump': { type: 'string' }, 'items-out': { type: 'string' } } });
+	const { values: v } = util.parseArgs({ args, strict: true, options: { capture: { type: 'string' }, dump: { type: 'string' }, image: { type: 'string', default: IMAGE }, docker: { type: 'string', default: 'docker' }, 'data-dir': { type: 'string', default: path.join(pkg.REPO, 'packages', 'bedrock-data') }, 'protocol-dir': { type: 'string', default: PROTOCOL_DIR }, 'save-dump': { type: 'string' }, 'items-out': { type: 'string' }, 'blocks-out': { type: 'string' } } });
 	if (!v.capture === !v.dump) throw new Error('give exactly one of --capture and --dump');
+	if (v['items-out'] && v['blocks-out']) throw new Error('give at most one of --items-out and --blocks-out');
 	// A result reaches packages/ only by a version run's own commit, so the tool never writes
 	// a file in this repository.
-	if (v['items-out']) {
-		v['items-out'] = path.resolve(v['items-out']);
-		const rel = path.relative(pkg.REPO, v['items-out']);
-		if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) throw new Error(`--items-out ${v['items-out']} is inside this repository`);
+	for (const k of ['items-out', 'blocks-out']) {
+		if (!v[k]) continue;
+		v[k] = path.resolve(v[k]);
+		const rel = path.relative(pkg.REPO, v[k]);
+		if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) throw new Error(`--${k} ${v[k]} is inside this repository`);
 	}
 	return v;
+}
+
+// BedrockData's voxel_shapes.json: two-space indents, no final newline, and each coordinate
+// a float, so a whole one keeps its ".0". Coordinates are sixteenths, which a float32 holds
+// exactly; any other value would print differently in PHP, so it stops the file.
+function voxelShapesJson(v) {
+	const fail = (m) => { throw new Error(m); };
+	const F = (n) => (Number.isFinite(n) && Number.isInteger(n * 16) ? { __float: n } : fail(`voxel shape coordinate ${n} is not a sixteenth`));
+	const shapes = v.shapes.map((s) => ({ cells: { storage: s.cells.storage, xSize: s.cells.xSize, ySize: s.cells.ySize, zSize: s.cells.zSize }, x: s.x.map(F), y: s.y.map(F), z: s.z.map(F) }));
+	return JSON.stringify({ nameMap: v.nameMap, shapes }, null, 2).replace(/\{\s*"__float": (-?[0-9.e+-]+)\s*\}/g, (_, n) => (Number.isInteger(Number(n)) ? `${n}.0` : n));
+}
+
+const BLOCK_FILES = ['data_driven_blocks.nbt', 'voxel_shapes.json', 'biome_definitions.json', 'entity_identifiers.nbt', 'jigsaw_structures_data.nbt'];
+
+// Writes the two files and says, per file core sends from these packets, whether ours is the
+// same as the capture's; the other three are only checked, never written. A file the
+// capture lacks, or ours lacks, differs.
+function writeBlocks(d, out, dataDir) {
+	if (!d.start_game || typeof d.start_game.data_driven_blocks_nbt !== 'string') throw new Error('StartGamePacket is not in the capture');
+	if (!d.voxel_shapes) throw new Error('VoxelShapesPacket is not in the capture');
+	const nbt = Buffer.from(d.start_game.data_driven_blocks_nbt, 'base64');
+	if (crypto.createHash('sha256').update(nbt).digest('hex') !== d.start_game.data_driven_blocks) throw new Error('StartGamePacket block palette bytes do not match their sha256');
+	const shapes = voxelShapesJson(d.voxel_shapes);
+	fs.mkdirSync(out, { recursive: true });
+	fs.writeFileSync(path.join(out, 'data_driven_blocks.nbt'), nbt);
+	fs.writeFileSync(path.join(out, 'voxel_shapes.json'), shapes);
+	const got = { 'data_driven_blocks.nbt': d.start_game.data_driven_blocks, 'entity_identifiers.nbt': d.actors, 'jigsaw_structures_data.nbt': d.jigsaw, 'biome_definitions.json': d.biomes };
+	const same = (f) => {
+		const p = path.join(dataDir, f);
+		if (!fs.existsSync(p)) return false;
+		if (f === 'voxel_shapes.json') return fs.readFileSync(p, 'utf8') === shapes;
+		if (f.endsWith('.nbt')) return got[f] === crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+		return got[f] !== undefined && diff(got[f], JSON.parse(fs.readFileSync(p, 'utf8')), '', []).length === 0;
+	};
+	return [
+		`StartGamePacket: ${Buffer.byteLength(d.start_game.data_driven_blocks_nbt, 'base64')} bytes of block palette; VoxelShapesPacket: ${d.voxel_shapes.shapes.length} shapes, ${d.voxel_shapes.custom} custom; written to ${out}`,
+		...BLOCK_FILES.map((f) => `  ${f}: ${same(f) ? 'same as ours' : 'differs from ours'}`),
+	].join('\n');
 }
 
 // Writes required_item_list.json from the dump's ItemRegistryPacket and says how its names
@@ -323,6 +369,11 @@ function main(argv, log = (s) => process.stdout.write(`${s}\n`), run = spawnSync
 		log(writeItems(d, a['items-out'], a['data-dir']));
 		return 0;
 	}
+	if (a['blocks-out']) {
+		log(header);
+		log(writeBlocks(d, a['blocks-out'], a['data-dir']));
+		return 0;
+	}
 	const r = compare(d, a['data-dir']);
 	const v = JSON.parse(fs.readFileSync(path.join(a['data-dir'], 'protocol_info.json'), 'utf8')).version;
 	log(render(r, `${header}, against packages/bedrock-data ${v.major}.${v.minor}.${v.patch}.${v.revision} (protocol ${v.protocol_version})`, d));
@@ -333,4 +384,4 @@ if (require.main === module) {
 	try { process.exitCode = main(process.argv.slice(2)); } catch (e) { process.stderr.write(`bds decode: ${e.message}\n`); process.exitCode = 2; }
 }
 
-module.exports = { IMAGE, AUTOLOAD, PROTOCOL_DIR, leStates, fnv1a32, blockHash, resolver, itemJson, metaLookup, ingredientJson, phpJson, phpPrettyJson, itemList, writeItems, sortRecipes, recipes, unmatched, derive, diff, leftOut, compare, dockerArgs, phpErrors, decodeCapture, parseArgs, main };
+module.exports = { IMAGE, AUTOLOAD, PROTOCOL_DIR, leStates, fnv1a32, blockHash, resolver, itemJson, metaLookup, ingredientJson, phpJson, phpPrettyJson, itemList, writeItems, voxelShapesJson, writeBlocks, sortRecipes, recipes, unmatched, derive, diff, leftOut, compare, dockerArgs, phpErrors, decodeCapture, parseArgs, main };

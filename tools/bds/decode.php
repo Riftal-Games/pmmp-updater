@@ -100,10 +100,11 @@ for($at = 0; $at < strlen($data); $at += 6 + $len){
 	$out[$key] = match($key){
 		'start_game' => [
 			'hashes' => $pk->blockNetworkIdsAreHashes, 'experiments' => $pk->levelSettings->experiments->getExperiments(), 'education' => $pk->levelSettings->hasEduFeaturesEnabled,
-			'data_driven_blocks' => $sha((new NetworkNbtSerializer())->write(new TreeRoot(CompoundTag::create()->setTag('blockPalette', new ListTag(array_map(
+			'data_driven_blocks' => $sha($blockPalette = (new NetworkNbtSerializer())->write(new TreeRoot(CompoundTag::create()->setTag('blockPalette', new ListTag(array_map(
 				fn($e) => CompoundTag::create()->setString('name', $e->getName())->setTag('states', $e->getStates()->getRoot()),
 				$pk->blockPalette
 			)))))),
+			'data_driven_blocks_nbt' => base64_encode($blockPalette),
 		],
 		'items' => array_map(function($e) use (&$names, $le){
 			$names[$e->getNumericId()] = $e->getStringId();

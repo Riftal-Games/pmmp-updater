@@ -770,7 +770,7 @@
         },
         "output": [
             {
-                "block_states": "CgAAAwkAc3RhYmlsaXR5AAAAAAEPAHN0YWJpbGl0eV9jaGVjawAA",
+                "block_states": "CgAAAQYAYm90dG9tAAMJAHN0YWJpbGl0eQAAAAABDwBzdGFiaWxpdHlfY2hlY2sAAA==",
                 "count": 6,
                 "name": "minecraft:scaffolding"
             }

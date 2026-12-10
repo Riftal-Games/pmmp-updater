@@ -21,6 +21,7 @@ function fixture({ creative = SCAFFOLD, recipe = SCAFFOLD, map = {} } = {}) {
 	const palette = [state('minecraft:dirt', [])];
 	for (const bottom of [0, 1]) for (const stability of [0, 1]) palette.push(state('minecraft:scaffolding', [['bottom', 'b', bottom], ['stability', 'i', stability], ['stability_check', 'b', 0]]));
 	fs.writeFileSync(path.join(dir, 'canonical_block_states.nbt'), delta.encode(palette));
+	fs.writeFileSync(path.join(dir, 'data_driven_blocks.nbt'), Buffer.concat([Buffer.from([10, 0, 9, 12]), Buffer.from('blockPalette'), Buffer.from([10, 0, 0])]));
 	const write = (f, v) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), JSON.stringify(v)); };
 	write('block_id_to_item_id_map.json', { 'minecraft:dirt': 'minecraft:dirt', 'minecraft:scaffolding': 'minecraft:scaffolding', ...map });
 	write('required_item_list.json', { 'minecraft:dirt': { runtime_id: 3 }, 'minecraft:scaffolding': { runtime_id: -165 }, 'minecraft:stick': { runtime_id: 1 } });

@@ -8,7 +8,8 @@
 // A block item is an item block_id_to_item_id_map.json names, and that map must name only
 // blocks in the palette and items in required_item_list.json. An item with no block_states
 // is listed apart, since core then takes the block's state with no properties, which a
-// block with properties does not have. Any difference exits 1.
+// block with properties does not have. Each block data_driven_blocks.nbt names must be in
+// the palette too. Any difference exits 1.
 //
 // Usage: node tools/bds/data-check.js [--data-dir <dir>]
 
@@ -43,6 +44,45 @@ function readStates(base64) {
 	return out;
 }
 
+// The block names in data_driven_blocks.nbt, StartGamePacket's block palette as network NBT:
+// one root compound whose blockPalette list holds a compound with a name per block.
+function readDataDrivenNames(buf) {
+	let o = 0;
+	const fail = (m) => { throw new Error(`data_driven_blocks.nbt: ${m}`); };
+	const need = (n) => (o + n <= buf.length ? (o += n) - n : fail(`truncated at byte ${o}`));
+	const uvarint = (max) => {
+		let v = 0n;
+		for (let shift = 0n, b = 0x80; b & 0x80; shift += 7n) {
+			if (shift > max) fail(`varint too long at byte ${o}`);
+			b = buf[need(1)];
+			v |= BigInt(b & 0x7f) << shift;
+		}
+		return v;
+	};
+	const count = () => { const u = Number(uvarint(28n)); return u % 2 ? fail(`negative length at byte ${o}`) : u / 2; };
+	const string = () => { const n = Number(uvarint(28n)); return buf.toString('utf8', need(n), o); };
+	const payload = (t) => {
+		if (t === 1) return buf.readInt8(need(1));
+		if (t === 2) return buf.readInt16LE(need(2));
+		if (t === 3) return uvarint(28n);
+		if (t === 4) return uvarint(63n);
+		if (t === 5) return buf.readFloatLE(need(4));
+		if (t === 6) return buf.readDoubleLE(need(8));
+		if (t === 7) return need(count());
+		if (t === 8) return string();
+		if (t === 9) { const et = buf[need(1)]; return Array.from({ length: count() }, () => payload(et)); }
+		if (t === 10) { const c = {}; for (let tt = buf[need(1)]; tt !== 0; tt = buf[need(1)]) c[string()] = payload(tt); return c; }
+		if (t === 11) return Array.from({ length: count() }, () => uvarint(28n));
+		return fail(`tag type ${t} at byte ${o - 1}`);
+	};
+	if (buf[need(1)] !== 10) fail('root is not a compound');
+	string();
+	const root = payload(10);
+	if (o !== buf.length) fail(`${buf.length - o} bytes after the root`);
+	if (!Array.isArray(root.blockPalette)) fail('no blockPalette list');
+	return root.blockPalette.map((e, i) => (e && typeof e.name === 'string' ? e.name : fail(`entry ${i} has no name`)));
+}
+
 const stateKey = (name, states) => `${name}${JSON.stringify([...states].sort((a, b) => (a[0] < b[0] ? -1 : 1)))}`;
 
 // Every item in a creative group or a recipe: an object with a name, or a bare name where
@@ -69,6 +109,7 @@ function check(dataDir) {
 		no_states: [],
 		map_blocks_not_in_palette: Object.keys(map).filter((b) => !names.has(b)),
 		map_items_not_in_item_list: Object.values(map).filter((i) => !(i in itemList)),
+		data_driven_not_in_palette: readDataDrivenNames(fs.readFileSync(path.join(dataDir, 'data_driven_blocks.nbt'))).filter((b) => !names.has(b)),
 	};
 	const files = ['creative', 'recipes'].flatMap((d) => fs.readdirSync(path.join(dataDir, d)).filter((f) => f.endsWith('.json')).sort().map((f) => `${d}/${f}`));
 	for (const f of files) {
@@ -97,6 +138,7 @@ function main(argv, log = (s) => process.stdout.write(`${s}\n`)) {
 	log(`  items with no block_states whose block has properties: ${list(r.no_states)}`);
 	log(`  map blocks not in the palette: ${list(r.map_blocks_not_in_palette)}`);
 	log(`  map items not in required_item_list.json: ${list(r.map_items_not_in_item_list)}`);
+	log(`  data-driven blocks not in the palette: ${list(r.data_driven_not_in_palette)}`);
 	log(r.match ? 'MATCH' : 'MISMATCH');
 	return r.match ? 0 : 1;
 }
@@ -105,4 +147,4 @@ if (require.main === module) {
 	try { process.exitCode = main(process.argv.slice(2)); } catch (e) { process.stderr.write(`bds data-check: ${e.message}\n`); process.exitCode = 2; }
 }
 
-module.exports = { readStates, stateKey, items, check, main };
+module.exports = { readStates, readDataDrivenNames, stateKey, items, check, main };

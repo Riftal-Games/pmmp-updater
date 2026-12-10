@@ -31,7 +31,6 @@ class ResourcePackInfoEntry{
 		private bool $hasScripts = false,
 		private bool $isAddonPack = false,
 		private bool $isRtxCapable = false,
-		private bool $isPremiumPack = false,
 		private string $cdnUrl = ""
 	){}
 
@@ -67,8 +66,6 @@ class ResourcePackInfoEntry{
 
 	public function isRtxCapable() : bool{ return $this->isRtxCapable; }
 
-	public function isPremiumPack() : bool{ return $this->isPremiumPack; }
-
 	public function getCdnUrl() : string{ return $this->cdnUrl; }
 
 	public function write(ByteBufferWriter $out) : void{
@@ -81,7 +78,6 @@ class ResourcePackInfoEntry{
 		CommonTypes::putBool($out, $this->hasScripts);
 		CommonTypes::putBool($out, $this->isAddonPack);
 		CommonTypes::putBool($out, $this->isRtxCapable);
-		CommonTypes::putBool($out, $this->isPremiumPack);
 		CommonTypes::putString($out, $this->cdnUrl);
 	}
 
@@ -95,8 +91,7 @@ class ResourcePackInfoEntry{
 		$hasScripts = CommonTypes::getBool($in);
 		$isAddonPack = CommonTypes::getBool($in);
 		$rtxCapable = CommonTypes::getBool($in);
-		$isPremiumPack = CommonTypes::getBool($in);
 		$cdnUrl = CommonTypes::getString($in);
-		return new self($uuid, $version, $sizeBytes, $encryptionKey, $subPackName, $contentId, $hasScripts, $isAddonPack, $rtxCapable, $isPremiumPack, $cdnUrl);
+		return new self($uuid, $version, $sizeBytes, $encryptionKey, $subPackName, $contentId, $hasScripts, $isAddonPack, $rtxCapable, $cdnUrl);
 	}
 }

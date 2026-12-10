@@ -115,6 +115,24 @@ jobs:
           gzip -9n < "$f" | base64 -w 76
           echo "RIFTAL_FILE_END $(basename "$f")"
 
+      # success() holds only when the session recorded. --blocks-out compares nothing, so a
+      # difference from packages/bedrock-data cannot fail the step; it prints, per file core
+      # sends from StartGamePacket, VoxelShapesPacket, BiomeDefinitionListPacket,
+      # AvailableActorIdentifiersPacket and JigsawStructureDataPacket, only same or differs.
+      - name: Print the release block definitions
+        if: success() && !inputs.compare && !inputs.blocks && inputs.channel == 'release' && startsWith(inputs.build, '1.26.70.')
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          d="$RUNNER_TEMP/bds/definitions/$BUILD"
+          node tools/bds/decode.js --capture "$RUNNER_TEMP/bds/captures/$BUILD/capture.bin" --blocks-out "$d"
+          for f in "$d/data_driven_blocks.nbt" "$d/voxel_shapes.json"; do
+            test -s "$f" || exit 2
+            echo "RIFTAL_FILE_BEGIN $(basename "$f") sha256 $(sha256sum < "$f" | cut -d' ' -f1)"
+            gzip -9n < "$f" | base64 -w 76
+            echo "RIFTAL_FILE_END $(basename "$f")"
+          done
+
       # A blocks run clears its own build's output, so a build of 1.26.60.6 would remove
       # the old palette's before the comparison reads it.
       - name: Record BDS 1.26.60.6's blocks

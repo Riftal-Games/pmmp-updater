@@ -93,7 +93,9 @@ $shapes = P\VoxelShapesPacket::create([new T\SerializableVoxelShape(new T\Serial
 $unknown = pack('nN', 1000, 2) . "\xe8\x07";
 $capture = implode('', [$record($start), $record($items), $record($creative), $record($crafting), $record($biomes), $record(P\AvailableActorIdentifiersPacket::create(new T\CacheableNbt($mobs))), $unknown, $record($jigsaw), $record($shapes)]);
 
-$network = fn(CompoundTag $t) => hash('sha256', (new NetworkNbtSerializer())->write(new TreeRoot($t)));
+$networkBytes = fn(CompoundTag $t) => (new NetworkNbtSerializer())->write(new TreeRoot($t));
+$network = fn(CompoundTag $t) => hash('sha256', $networkBytes($t));
+$palette = CompoundTag::create()->setTag('blockPalette', new ListTag([CompoundTag::create()->setString('name', 'fixture:glow')->setTag('states', $glow)]));
 $stack = fn(string $name, int $meta, int $count, int $block, ?string $nbt = null, array $on = [], array $off = []) => ['name' => $name, 'meta' => $meta, 'count' => $count, 'block' => $block, 'nbt' => $nbt, 'can_place_on' => $on, 'can_destroy' => $off];
 $in = fn(?string $name, int $meta) => ['id' => $name, 'meta' => $meta, 'count' => 1];
 [$tagIn, $molangIn] = [['tag' => 'fixture:tag', 'count' => 2], ['molang_expression' => 'q.fixture', 'molang_version' => 9, 'count' => 1]];
@@ -101,7 +103,7 @@ $shapedOut = fn(bool $symmetric) => ['input' => [[$in('fixture:lamp', 1), null]]
 $recipeOut = fn(array $outputs) => ['input' => [$tagIn, $molangIn], 'output' => $outputs, 'block' => 'fixture_table', 'priority' => 0, 'unlocking' => null];
 $want = [
 	'protocol' => P\ProtocolInfo::CURRENT_PROTOCOL, 'version' => P\ProtocolInfo::MINECRAFT_VERSION_NETWORK, 'records' => 9, 'unknown' => [1000],
-	'start_game' => ['hashes' => true, 'experiments' => ['fixture_toggle' => true], 'education' => true, 'data_driven_blocks' => $network(CompoundTag::create()->setTag('blockPalette', new ListTag([CompoundTag::create()->setString('name', 'fixture:glow')->setTag('states', $glow)])))],
+	'start_game' => ['hashes' => true, 'experiments' => ['fixture_toggle' => true], 'education' => true, 'data_driven_blocks' => $network($palette), 'data_driven_blocks_nbt' => base64_encode($networkBytes($palette))],
 	'items' => [
 		['name' => 'fixture:lamp', 'runtime_id' => -1, 'component_based' => false, 'version' => 2, 'component_nbt' => null],
 		['name' => 'fixture:dust', 'runtime_id' => 5, 'component_based' => true, 'version' => 1, 'component_nbt' => base64_encode("\x0a\x00\x00\x08\x0b\x00fixture_key\x01\x00v\x00")],

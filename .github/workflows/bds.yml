@@ -10,6 +10,10 @@ name: BDS
 # the job runs blocks-compare.js on the two outputs before they are removed. With upgrade
 # as well, it runs the build on 1.26.60.6's saved level and blocks-upgrade.js on the level
 # that session saves, and the schema it writes on a MATCH is removed with the rest.
+# Only on a release-channel 1.26.70.<n> run where both gave a MATCH, the job first prints
+# the two files the version run commits, our derived canonical_block_states.nbt and the
+# upgrade schema, each gzipped and base64-encoded between marker lines with its sha256.
+# Neither is Mojang's raw output, and nothing else is printed.
 #
 # Started by hand only, so a run is always someone's choice of build. The pull_request
 # trigger exists so GitHub lists this workflow for a dispatch from a branch other than
@@ -159,6 +163,19 @@ jobs:
         run: |
           set -- --old "$RUNNER_TEMP/bds/blocks/1.26.60.6" --new "$RUNNER_TEMP/bds/blocks/$BUILD" --session "$RUNNER_TEMP/bds/upgrade/$BUILD"
           node tools/bds/blocks-upgrade.js "$@"
+
+      # success() holds only when the compare and the upgrade check both exited 0, a MATCH.
+      - name: Print the release block data
+        if: success() && inputs.upgrade && inputs.channel == 'release' && startsWith(inputs.build, '1.26.70.')
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          for f in "$RUNNER_TEMP/bds/blocks/$BUILD/canonical_block_states.nbt" "$RUNNER_TEMP/bds/upgrade/$BUILD/block-upgrade-schema.json"; do
+            test -s "$f" || exit 2
+            echo "RIFTAL_FILE_BEGIN $(basename "$f") sha256 $(sha256sum < "$f" | cut -d' ' -f1)"
+            gzip -9n < "$f" | base64 -w 76
+            echo "RIFTAL_FILE_END $(basename "$f")"
+          done
 
       - name: Remove BDS and its output
         if: always()

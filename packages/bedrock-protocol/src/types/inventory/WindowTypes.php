@@ -61,5 +61,9 @@ final class WindowTypes{
 	public const DECORATED_POT = 35;
 	public const CRAFTER = 36;
 
-	public const RESERVED_CONTAINER_TYPE = 38;
+	public const DISC_PRESS = 38;
+	public const VIRTUAL_CONTAINER = 39;
+
+	/** @deprecated */
+	public const RESERVED_CONTAINER_TYPE = self::DISC_PRESS;
 }

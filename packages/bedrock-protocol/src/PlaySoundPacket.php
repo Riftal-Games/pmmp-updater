@@ -34,6 +34,16 @@ class PlaySoundPacket extends DataPacket implements ClientboundPacket{
 	public bool $bypassListenerRangeCheck = false;
 	public ?int $serverSoundHandle = null;
 	public ?float $playbackPositionSeconds = null;
+	/**
+	 * Null starts playback once the sound is ready. A value, zero included, starts the playback timeline after that
+	 * many seconds even if the sound is still loading, and the sound seeks to the elapsed position when it is ready.
+	 */
+	public ?float $startDelaySeconds = null;
+	/**
+	 * Attach Options, whose one field is an actor runtime ID. The sound then follows that actor's position on the
+	 * client; null leaves it at the position above.
+	 */
+	public ?int $attachToActorRuntimeId = null;
 
 	/**
 	 * @generate-create-func
@@ -49,6 +59,8 @@ class PlaySoundPacket extends DataPacket implements ClientboundPacket{
 		bool $bypassListenerRangeCheck,
 		?int $serverSoundHandle,
 		?float $playbackPositionSeconds,
+		?float $startDelaySeconds,
+		?int $attachToActorRuntimeId,
 	) : self{
 		$result = new self;
 		$result->soundName = $soundName;
@@ -61,6 +73,8 @@ class PlaySoundPacket extends DataPacket implements ClientboundPacket{
 		$result->bypassListenerRangeCheck = $bypassListenerRangeCheck;
 		$result->serverSoundHandle = $serverSoundHandle;
 		$result->playbackPositionSeconds = $playbackPositionSeconds;
+		$result->startDelaySeconds = $startDelaySeconds;
+		$result->attachToActorRuntimeId = $attachToActorRuntimeId;
 		return $result;
 	}
 
@@ -76,6 +90,8 @@ class PlaySoundPacket extends DataPacket implements ClientboundPacket{
 		$this->bypassListenerRangeCheck = CommonTypes::getBool($in);
 		$this->serverSoundHandle = CommonTypes::readOptional($in, LE::readUnsignedLong(...));
 		$this->playbackPositionSeconds = CommonTypes::readOptional($in, LE::readFloat(...));
+		$this->startDelaySeconds = CommonTypes::readOptional($in, LE::readFloat(...));
+		$this->attachToActorRuntimeId = CommonTypes::readOptional($in, CommonTypes::getActorRuntimeId(...));
 	}
 
 	protected function encodePayload(ByteBufferWriter $out) : void{
@@ -87,6 +103,8 @@ class PlaySoundPacket extends DataPacket implements ClientboundPacket{
 		CommonTypes::putBool($out, $this->bypassListenerRangeCheck);
 		CommonTypes::writeOptional($out, $this->serverSoundHandle, LE::writeUnsignedLong(...));
 		CommonTypes::writeOptional($out, $this->playbackPositionSeconds, LE::writeFloat(...));
+		CommonTypes::writeOptional($out, $this->startDelaySeconds, LE::writeFloat(...));
+		CommonTypes::writeOptional($out, $this->attachToActorRuntimeId, CommonTypes::putActorRuntimeId(...));
 	}
 
 	public function handle(PacketHandlerInterface $handler) : bool{

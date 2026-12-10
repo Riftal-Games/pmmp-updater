@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs inside the container tools/bds/record.js starts, alone on an isolated network.
-# Usage: run.sh <bds zip> <node tarball> <node sha256> <nethernet|raknet>
+# Usage: run.sh <bds zip> <node tarball> <node sha256> <nethernet|raknet> [blocks]
 # Checks and unpacks the pinned Node from the read-only /node mount with the container's
 # own tools, unpacks BDS from the read-only cache onto the container's disk with it,
 # starts BDS offline on the given transport and runs tracer.js against it on the same one.
@@ -42,20 +42,60 @@ cd bds
 
 # BDS still listens with transport=raknet, though it logs that only NetherNet takes logins.
 # A key Mojang renames would otherwise leave its default in place, online mode included.
+# From 1.26.70 the file has no transport key and describes NetherNet alone, so only a
+# NetherNet session runs without one.
 # Hashed block network IDs name a state with no palette of BDS's, which decode.js needs.
-for kv in online-mode=false allow-list=false "transport=$4" enable-lan-visibility=false block-network-ids-are-hashes=true; do
+# With "blocks", the IDs are sequential, each a state's index, and the level blocks-run.sh
+# saved, at /level, is loaded with blocks-pack; tick-distance=4 is the radius the chunks
+# the pack sets blocks in lie within, since the Script API reads no block outside it.
+blocks=${5:-}
+[[ -z $blocks || $blocks = blocks ]] || { echo "run.sh: the fifth argument is blocks or nothing" >&2; exit 1; }
+hashes=true
+[ -z "$blocks" ] || hashes=false
+transport="transport=$4"
+if ! grep -q '^transport=' server.properties; then
+	[ "$4" = nethernet ] || { echo "server.properties has no transport key, so BDS runs NetherNet only" >&2; exit 1; }
+	transport=
+fi
+for kv in online-mode=false allow-list=false ${transport:+"$transport"} enable-lan-visibility=false "block-network-ids-are-hashes=$hashes" ${blocks:+level-name=riftal_blocks tick-distance=4 content-log-console-output-enabled=true}; do
 	sed -i "s/^${kv%%=*}=.*/$kv/" server.properties
 	grep -qx "$kv" server.properties || { echo "server.properties has no ${kv%%=*} key" >&2; exit 1; }
 done
+# With blocks, BDS reads its console from a fifo, so that its own stop ends the session and
+# saves the level, with blocks-pack's copy of each state it read in BDS's own NBT.
+console=/dev/null
+if [ -n "$blocks" ]; then
+	mkdir -p worlds
+	cp -r /level worlds/riftal_blocks
+	cp -r /tool/blocks-pack behavior_packs/riftal_blocks
+	mkfifo console
+	console=console
+fi
 
 sockets() {
 	echo "== sockets $1" >&2
 	awk 'FNR > 1 { print FILENAME, $2, $3, $4 }' /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 >&2
 }
 
-LD_LIBRARY_PATH=. ./bedrock_server </dev/null >bds.log 2>&1 &
+# bds.log is Mojang's output. It stays in this container, which is removed with it, and
+# only the version BDS reports and its errors are printed, for the run's report.
+bds_log() {
+	echo "== bds.log: $(wc -l <bds.log) lines, its version and errors only" >&2
+	grep -aE 'Version: |ERROR\]' bds.log >&2 || true
+}
+
+# A RIFTAL_ERROR line's message can name BDS's blocks, so of the pack's first three only
+# the error's name and the chunk it waited on are printed.
+pack_errors() {
+	echo "== the pack's errors, their names and chunks only" >&2
+	grep -a 'RIFTAL_ERROR' "$1" | head -n 3 | grep -oE '"name":"[A-Za-z][A-Za-z0-9_]{0,63}"|chunk -?[0-9]{1,3},-?[0-9]{1,3} never loaded' >&2 || true
+}
+
+LD_LIBRARY_PATH=. ./bedrock_server <"$console" >bds.log 2>&1 &
+bds=$!
+[ -z "$blocks" ] || exec 3>console
 if ! timeout 180 bash -c 'until grep -q "Server started" bds.log; do sleep 1; done'; then
-	cat bds.log >&2
+	bds_log
 	exit 1
 fi
 sockets "after Server started"
@@ -66,8 +106,21 @@ grep -qx 1 /proc/sys/net/ipv6/conf/eth0/disable_ipv6 && echo "== eth0 disable_ip
 ! timeout 10 getent ahosts example.com >&2 && echo "== example.com resolves to no address" >&2 || refuse "example.com resolves"
 
 status=0
-timeout 120 "$node" /tool/tracer.js --protocol-info /proto/protocol_info.json --out /out --transport "$4" || status=$?
+seconds=120
+[ -z "$blocks" ] || seconds=300
+timeout "$seconds" "$node" /tool/tracer.js --protocol-info /proto/protocol_info.json --out /out --transport "$4" ${blocks:+--blocks --deadline 280} || status=$?
 sockets "after the session"
-echo "== bds.log" >&2
-cat bds.log >&2
+# The saved level goes to /out/session-level, apart from the level /out may already hold,
+# the one the session loaded. A stop written after BDS has exited is a failed write.
+if [ -n "$blocks" ]; then
+	trap '' PIPE
+	echo stop >&3 || status=1
+	timeout 60 bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 1; done' _ "$bds" || status=1
+	cp -r worlds/riftal_blocks /out/session-level || status=1
+fi
+# The pack's lines name BDS's blocks and states, so they go to /out, and of a failed
+# session's only what pack_errors keeps is printed.
+[ -z "$blocks" ] || grep -a 'RIFTAL_' bds.log >/out/placed.log || status=1
+[ -z "$blocks" ] || [ "$status" = 0 ] || pack_errors /out/placed.log
+bds_log
 exit "$status"

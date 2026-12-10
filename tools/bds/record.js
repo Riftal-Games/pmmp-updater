@@ -7,8 +7,19 @@
 // port: BDS from the read-only cache mount, tracer.js beside it in the same container on
 // the chosen transport, the capture written to <cache>/captures/<build>/capture.bin.
 //
-// Usage: node tools/bds/record.js [--channel release|preview] [--links-file <json>]
-//   [--cache <dir>] [--docker <command>] [--transport nethernet|raknet] [--dry-run]
+// Usage: node tools/bds/record.js [--channel release|preview] [--links-file <json> | --build <version>]
+//   [--sha256 <hex>] [--cache <dir>] [--docker <command>] [--transport nethernet|raknet] [--blocks | --upgrade-from <build>]
+//   [--dry-run]
+// --build names a version in place of the one the links offer; --sha256 pins its zip.
+// --blocks writes to <cache>/blocks/<build>/ in two runs. blocks-run.sh, on --network none
+// with no client, loads blocks-pack into a fresh level and saves every permutation BDS
+// resolves. run.sh then loads that level on the isolated network with sequential block
+// network IDs, the pack sets each permutation on its own, and the tracer captures the
+// block updates BDS sends of them.
+// --upgrade-from 1.26.60.6 runs that session alone, of a 1.26.70.<n> build on the level
+// 1.26.60.6's --blocks run saved, which BDS upgrades as it loads it, and writes to
+// <cache>/upgrade/<build>/ its placed.log and session-level, the level BDS saves as it stops,
+// whose NBT blocks-upgrade.js pairs that level's states with.
 //
 // Run it where docker is local, as inspect.js says.
 
@@ -19,6 +30,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const inspect = require('./inspect');
 const pkg = require('../lib/packages');
+const upgrade = require('./blocks-upgrade');
 
 const SECONDS = 360;
 const PROTOCOL_INFO = path.join(pkg.REPO, 'packages', 'bedrock-data', 'protocol_info.json');
@@ -34,6 +46,38 @@ const LOCK = require('./package-lock.json');
 const LICENCES = ['MIT', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-2.0', 'MPL-2.0'];
 const NET_PREFIX = 'riftal_smoke_bds_net_';
 const ISOLATED = 'com.docker.network.bridge.gateway_mode_ipv4';
+
+// Root CLAUDE.md "The BDS job" admits BDS on the runners only for the 1.26.70 update's
+// Stage 3 runs under pmmp-updater#10: the target on either channel, and on release the two
+// builds the steward's ruling compares it with (issuecomment-6868986975), 1.26.60.6 for the
+// old palette and 1.26.63.1 for item e's control. Any other build there pulls CI off the
+// host, so it is refused before anything is fetched, whether named or read from the links.
+const STAGE3 = { release: /^1\.26\.(?:70\.\d+|60\.6|63\.1)$/, preview: /^1\.26\.70\.\d+$/ };
+
+function stage3Build(build) {
+	const file = `bedrock-server-${build.build}.zip`;
+	const ok = STAGE3[build.channel] && STAGE3[build.channel].test(String(build.build)) && build.file === file && String(build.url).endsWith(`/${file}`);
+	if (!ok) throw new Error(`BDS ${JSON.stringify(build.build)} on ${build.channel} is not a Stage 3 build of #10: 1.26.70.<n>, or 1.26.60.6 or 1.26.63.1 on release`);
+	return build;
+}
+
+// The protocol_info.json the tracer reads for `build`, and the file mounted for it. BDS
+// refuses a client of another protocol with PlayStatus 1. packages/bedrock-data keeps the
+// released version's protocol_info.json until Stage 3 lands the target's data, and preview
+// data never merges, while the protocol package's ProtocolInfo.php names the target from
+// its constants unit on (docs/versions/1.26.70.md). So a build of the version
+// ProtocolInfo.php names announces its protocol number and version, written to a file in
+// the cache, and any other build, 1.26.60.6 for the old palette and the 1.26.63.1 control
+// among them, mounts protocol_info.json itself. Packet IDs always come from
+// protocol_info.json.
+function tracerProtocol(build, cacheDir, data, constants = pkg.readProtocolInfo()) {
+	const [major, minor, patch, revision] = String(build.build).split('.').map(Number);
+	const target = `${major}.${minor}.${patch}`;
+	const v = data.version;
+	if (constants.version !== target || `${v.major}.${v.minor}.${v.patch}` === target) return { info: data, file: PROTOCOL_INFO };
+	const info = { ...data, version: { ...v, major, minor, patch, revision, protocol_version: constants.protocol } };
+	return { info, file: path.join(cacheDir, 'proto', build.build, 'protocol_info.json') };
+}
 
 const digest = (algo, body) => crypto.createHash(algo).update(body).digest('hex');
 
@@ -89,7 +133,10 @@ async function npmTarballs(cacheDir, log, lock = LOCK, get = fetch) {
 	}
 }
 
-function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet') {
+// With blocks, the session is one for blocks-pack on a saved level: true for the one in
+// outDir, or the directory of another.
+function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet', blocks = false, protocolInfo = PROTOCOL_INFO) {
+	const level = blocks === true ? path.join(outDir, 'level') : blocks;
 	return [
 		'run', '--rm', '--init', '--name', `riftal_smoke_bds_record_${process.pid}`,
 		'--network', `${NET_PREFIX}${process.pid}`, '-m', '2g', '--cpus', '2', '--user', user, '-e', 'HOME=/tmp',
@@ -97,9 +144,23 @@ function dockerArgs(build, cacheDir, outDir, user, transport = 'nethernet') {
 		'-v', `${path.join(cacheDir, 'node')}:/node:ro`,
 		'-v', `${path.join(cacheDir, 'npm')}:/npm:ro`,
 		'-v', `${__dirname}:/tool:ro`,
-		'-v', `${PROTOCOL_INFO}:/proto/protocol_info.json:ro`,
+		'-v', `${protocolInfo}:/proto/protocol_info.json:ro`,
 		'-v', `${outDir}:/out`,
-		inspect.IMAGE, 'bash', '/tool/run.sh', build.file, NODE.file, NODE.sha256, transport,
+		...(level ? ['-v', `${level}:/level:ro`] : []),
+		inspect.IMAGE, 'bash', '/tool/run.sh', build.file, NODE.file, NODE.sha256, transport, ...(level ? ['blocks'] : []),
+	];
+}
+
+// The pack's run has no client, so #3's run rule puts it on no network at all.
+function packArgs(build, cacheDir, outDir, user) {
+	return [
+		'run', '--rm', '--init', '--name', `riftal_smoke_bds_blocks_${process.pid}`,
+		'--network', 'none', '-m', '2g', '--cpus', '2', '--user', user, '-e', 'HOME=/tmp',
+		'-v', `${cacheDir}:/bds:ro`,
+		'-v', `${path.join(cacheDir, 'node')}:/node:ro`,
+		'-v', `${__dirname}:/tool:ro`,
+		'-v', `${outDir}:/out`,
+		inspect.IMAGE, 'bash', '/tool/blocks-run.sh', build.file, NODE.file, NODE.sha256,
 	];
 }
 
@@ -174,37 +235,74 @@ async function onIsolatedNetwork(cmd, name, container, log, start) {
 }
 
 async function fetchInputs(build, cacheDir, log) {
-	await inspect.download(build, cacheDir, log);
+	await inspect.download(stage3Build(build), cacheDir, log);
 	await nodeTarball(cacheDir, log);
 	await npmTarballs(cacheDir, log);
 }
 
 async function main(argv, log = (s) => process.stdout.write(`${s}\n`), { seconds = SECONDS, fetchAll = fetchInputs } = {}) {
-	const at = argv.indexOf('--transport');
-	const transport = at < 0 ? 'nethernet' : argv[at + 1];
-	if (!['nethernet', 'raknet'].includes(transport)) throw new Error('--transport must be nethernet or raknet');
-	const a = inspect.parseArgs(at < 0 ? argv : [...argv.slice(0, at), ...argv.slice(at + 2)]);
-	const build = inspect.selectBuild(await inspect.readLinks(a), a.channel);
-	const out = path.join(a.cache, 'captures', build.build);
+	const own = { transport: 'nethernet', blocks: false };
+	const rest = [];
+	for (let i = 0; i < argv.length; i++) {
+		if (argv[i] === '--blocks') own.blocks = true;
+		else if (!['--transport', '--build', '--sha256', '--upgrade-from'].includes(argv[i])) rest.push(argv[i]);
+		else if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw new Error(`${argv[i]} needs a value`);
+		else own[argv[i].slice(2)] = argv[++i];
+	}
+	if (!['nethernet', 'raknet'].includes(own.transport)) throw new Error('--transport must be nethernet or raknet');
+	if ('sha256' in own && !/^[0-9a-f]{64}$/.test(own.sha256)) throw new Error('--sha256 must be 64 lowercase hex digits');
+	const a = inspect.parseArgs(rest);
+	if (own.build && a.links_file) throw new Error('--build and --links-file name the build twice');
+	const build = stage3Build(own.build ? inspect.namedBuild(own.build, a.channel) : inspect.selectBuild(await inspect.readLinks(a), a.channel));
+	if (own.sha256) build.sha256 = own.sha256;
+	const from = own['upgrade-from'];
+	if (from !== undefined && own.blocks) throw new Error('--blocks and --upgrade-from are two runs, so give one');
+	if (from !== undefined && (from !== upgrade.OLD || !upgrade.NEW.test(build.build))) throw new Error(`--upgrade-from runs a 1.26.70.<n> build on ${upgrade.OLD}'s saved level, not ${build.build} on ${from}'s`);
+	const out = path.join(a.cache, own.blocks ? 'blocks' : from ? 'upgrade' : 'captures', build.build);
+	const level = own.blocks ? path.join(out, 'level') : from ? path.join(a.cache, 'blocks', from, 'level') : null;
 	const me = os.userInfo();
-	const run = dockerArgs(build, a.cache, out, `${me.uid}:${me.gid}`, transport);
+	const user = `${me.uid}:${me.gid}`;
+	const data = JSON.parse(fs.readFileSync(PROTOCOL_INFO, 'utf8'));
+	const proto = tracerProtocol(build, a.cache, data);
+	const v = proto.info.version;
+	const announce = `tracer announces protocol ${v.protocol_version}, version ${v.major}.${v.minor}.${v.patch}, from ${proto.info === data ? 'packages/bedrock-data/protocol_info.json' : `packages/bedrock-protocol's ProtocolInfo.php, written to ${proto.file}`}`;
+	const run = dockerArgs(build, a.cache, out, user, own.transport, level, proto.file);
 	const [container, net] = ['--name', '--network'].map((k) => run[run.indexOf(k) + 1]);
-	const args = ['--kill-after=10', String(seconds), a.docker, ...run];
+	// While the pack places every permutation, run.sh gives the tracer 300 s, not 120.
+	// blocks-run.sh waits up to 300 s for the pack and 60 s for BDS to stop.
+	const args = ['--kill-after=10', String(level ? seconds + 240 : seconds), a.docker, ...run];
+	const pack = own.blocks ? ['--kill-after=10', String(seconds + 120), a.docker, ...packArgs(build, a.cache, out, user)] : null;
 	log(`BDS Linux ${build.channel} ${build.build}: ${build.url}`);
 	if (a.dry_run) {
 		log(`would write ${path.join(out, 'capture.bin')}`);
+		if (pack) log(`would run timeout ${pack.join(' ')}`);
 		log(`would run timeout ${args.join(' ')}`);
+		log(announce);
 		return 0;
 	}
+	if (from && !fs.existsSync(path.join(level, 'db'))) throw new Error(`no level saved by ${from}'s --blocks run at ${level}`);
 	await fetchAll(build, a.cache, log);
+	if (proto.info !== data) {
+		fs.mkdirSync(path.dirname(proto.file), { recursive: true });
+		fs.writeFileSync(proto.file, `${JSON.stringify(proto.info, null, 4)}\n`);
+	}
+	log(announce);
 	const capture = path.join(out, 'capture.bin');
+	// A capture, level or placed.log left by an earlier run would otherwise be reported as
+	// this run's.
+	if (level) fs.rmSync(out, { recursive: true, force: true });
 	fs.mkdirSync(out, { recursive: true });
-	// A capture left by an earlier run would otherwise be reported as this run's.
 	fs.rmSync(capture, { force: true });
 	const trap = trapSignals();
-	let status;
+	let status = 0;
 	try {
-		status = await onIsolatedNetwork(a.docker, net, container, log, () => timed(args, trap));
+		if (pack) {
+			status = await timed(pack, trap);
+			// A forced timeout can kill the docker CLI while the container runs on.
+			docker(a.docker, ['rm', '-f', pack[pack.indexOf('--name') + 1]]);
+			if (status !== 0) log(`bds record: blocks-run.sh exited ${status}, so no session`);
+		}
+		if (status === 0) status = await onIsolatedNetwork(a.docker, net, container, log, () => timed(args, trap));
 	} finally {
 		trap.release();
 	}
@@ -220,4 +318,4 @@ if (require.main === module) {
 	});
 }
 
-module.exports = { SECONDS, NODE, pinnedFile, nodeTarball, lockProblems, npmTarballs, dockerArgs, trapSignals, timed, main };
+module.exports = { SECONDS, NODE, PROTOCOL_INFO, stage3Build, tracerProtocol, pinnedFile, nodeTarball, lockProblems, npmTarballs, dockerArgs, packArgs, trapSignals, timed, fetchInputs, main };

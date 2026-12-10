@@ -1,0 +1,200 @@
+name: BDS
+
+# Stage 3 of the 1.26.70 update (pmmp-updater#10) runs Mojang's dedicated server here,
+# under Nasir's exception for this job (issuecomment-6920397807) and the steward's terms
+# for it (issuecomment-6916686127). tools/bds/record.js runs BDS and tracer.js in one
+# container, capped by its -m and --cpus, alone on the internal network it creates in
+# this runner's sidecar, where run.sh refuses the session on any way off that network.
+# Nothing is published. BDS, its tools and its output stay under RUNNER_TEMP, removed
+# after every run, so nothing of Mojang's is committed, uploaded or kept. With compare,
+# the job runs blocks-compare.js on the two outputs before they are removed. With upgrade
+# as well, it runs the build on 1.26.60.6's saved level and blocks-upgrade.js on the level
+# that session saves, and the schema it writes on a MATCH is removed with the rest.
+# Only on a release-channel 1.26.70.<n> run where both gave a MATCH, the job first prints
+# the two files the version run commits, our derived canonical_block_states.nbt and the
+# upgrade schema, each gzipped and base64-encoded between marker lines with its sha256.
+# Neither is Mojang's raw output, and nothing else is printed. A release-channel
+# 1.26.70.<n> session run, with neither compare nor blocks, prints one file the same way:
+# required_item_list.json, which decode.js writes from the session's ItemRegistryPacket in
+# BedrockData's form, the file the version run commits.
+#
+# Started by hand only, so a run is always someone's choice of build. The pull_request
+# trigger exists so GitHub lists this workflow for a dispatch from a branch other than
+# main, and the job's if: skips it there.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: BDS version, 1.26.70.<n> such as 1.26.70.22, or on release 1.26.60.6 or the control 1.26.63.1. tools/bds/record.js refuses any other
+        required: true
+        type: string
+      channel:
+        description: Release or preview BDS
+        type: choice
+        options: [release, preview]
+        default: release
+      sha256:
+        description: The zip's sha256, refused on any other. Empty runs on whatever downloads and logs its hash
+        type: string
+        default: ""
+      blocks:
+        description: Run blocks-pack, with no client on no network and then beside the tracer, in place of a normal session
+        type: boolean
+        default: false
+      compare:
+        description: Run 1.26.60.6's blocks run, then build's, then blocks-compare.js on the two, with --control when build is 1.26.63.1
+        type: boolean
+        default: false
+      old_sha256:
+        description: 1.26.60.6's zip sha256 for compare, refused on any other. Empty runs on whatever downloads and logs its hash
+        type: string
+        default: ""
+      upgrade:
+        description: With compare and a 1.26.70.<n> build, run the build on 1.26.60.6's saved level, then blocks-upgrade.js on what it reads
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/bds.yml
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    name: BDS session
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux, riftal]
+    timeout-minutes: ${{ inputs.compare && 75 || 30 }}
+    # One BDS run at a time across the runners, and a queued one waits rather than
+    # stopping one already running.
+    concurrency:
+      group: bds
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Node version
+        run: |
+          node --version
+          node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'
+
+      - name: Refuse upgrade without compare
+        if: inputs.upgrade && !inputs.compare
+        run: |
+          echo "upgrade needs compare, whose two blocks runs it reads" >&2
+          exit 2
+
+      - name: Record a session against BDS
+        if: ${{ !inputs.compare }}
+        env:
+          BUILD: ${{ inputs.build }}
+          CHANNEL: ${{ inputs.channel }}
+          SHA256: ${{ inputs.sha256 }}
+          BLOCKS: ${{ inputs.blocks }}
+        run: |
+          set -- --build "$BUILD" --channel "$CHANNEL" --cache "$RUNNER_TEMP/bds"
+          if [ -n "$SHA256" ]; then set -- "$@" --sha256 "$SHA256"; fi
+          if [ "$BLOCKS" = true ]; then set -- "$@" --blocks; fi
+          node tools/bds/record.js "$@"
+
+      # success() holds only when the session recorded. decode.js with --items-out compares
+      # nothing, so a difference from packages/bedrock-data, the file this one replaces,
+      # cannot fail the step.
+      - name: Print the release item list
+        if: success() && !inputs.compare && !inputs.blocks && inputs.channel == 'release' && startsWith(inputs.build, '1.26.70.')
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          f="$RUNNER_TEMP/bds/items/$BUILD/required_item_list.json"
+          node tools/bds/decode.js --capture "$RUNNER_TEMP/bds/captures/$BUILD/capture.bin" --items-out "$f"
+          test -s "$f" || exit 2
+          echo "RIFTAL_FILE_BEGIN $(basename "$f") sha256 $(sha256sum < "$f" | cut -d' ' -f1)"
+          gzip -9n < "$f" | base64 -w 76
+          echo "RIFTAL_FILE_END $(basename "$f")"
+
+      # A blocks run clears its own build's output, so a build of 1.26.60.6 would remove
+      # the old palette's before the comparison reads it.
+      - name: Record BDS 1.26.60.6's blocks
+        if: inputs.compare
+        id: old
+        env:
+          BUILD: ${{ inputs.build }}
+          OLD_SHA256: ${{ inputs.old_sha256 }}
+          UPGRADE: ${{ inputs.upgrade }}
+        run: |
+          if [ "$BUILD" = 1.26.60.6 ]; then
+            echo "compare needs a build other than 1.26.60.6, the old palette's own" >&2
+            exit 2
+          fi
+          case "${UPGRADE:-} $BUILD" in
+            "true 1.26.70."*) ;;
+            "true "*) echo "upgrade needs a 1.26.70.<n> build, which blocks-upgrade.js upgrades 1.26.60.6's level to" >&2; exit 2 ;;
+          esac
+          set -- --build 1.26.60.6 --channel release --cache "$RUNNER_TEMP/bds" --blocks
+          if [ -n "$OLD_SHA256" ]; then set -- "$@" --sha256 "$OLD_SHA256"; fi
+          node tools/bds/record.js "$@"
+
+      - name: Record the build's blocks
+        if: inputs.compare
+        id: new
+        env:
+          BUILD: ${{ inputs.build }}
+          CHANNEL: ${{ inputs.channel }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -- --build "$BUILD" --channel "$CHANNEL" --cache "$RUNNER_TEMP/bds" --blocks
+          if [ -n "$SHA256" ]; then set -- "$@" --sha256 "$SHA256"; fi
+          node tools/bds/record.js "$@"
+
+      # Exit 1 is a MISMATCH and 2 a refusal, and either one fails the job.
+      - name: Compare the two blocks runs
+        if: inputs.compare
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          set -- --old "$RUNNER_TEMP/bds/blocks/1.26.60.6" --new "$RUNNER_TEMP/bds/blocks/$BUILD"
+          if [ "$BUILD" = 1.26.63.1 ]; then set -- "$@" --control; fi
+          node tools/bds/blocks-compare.js "$@"
+
+      # These run whatever the compare gave, so one run shows both verdicts. BDS upgrades
+      # 1.26.60.6's level as it loads it, and the pack logs what it reads at each position.
+      - name: Record the build on 1.26.60.6's level
+        id: upgrade
+        if: inputs.upgrade && !cancelled() && steps.old.outcome == 'success' && steps.new.outcome == 'success'
+        env:
+          BUILD: ${{ inputs.build }}
+          CHANNEL: ${{ inputs.channel }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -- --build "$BUILD" --channel "$CHANNEL" --cache "$RUNNER_TEMP/bds" --upgrade-from 1.26.60.6
+          if [ -n "$SHA256" ]; then set -- "$@" --sha256 "$SHA256"; fi
+          node tools/bds/record.js "$@"
+
+      # Exit 1 is a MISMATCH and 2 a refusal, and either one fails the job.
+      - name: Derive and check the block upgrade schema
+        if: steps.upgrade.outcome == 'success' && !cancelled()
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          set -- --old "$RUNNER_TEMP/bds/blocks/1.26.60.6" --new "$RUNNER_TEMP/bds/blocks/$BUILD" --session "$RUNNER_TEMP/bds/upgrade/$BUILD"
+          node tools/bds/blocks-upgrade.js "$@"
+
+      # success() holds only when the compare and the upgrade check both exited 0, a MATCH.
+      - name: Print the release block data
+        if: success() && inputs.upgrade && inputs.channel == 'release' && startsWith(inputs.build, '1.26.70.')
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          for f in "$RUNNER_TEMP/bds/blocks/$BUILD/canonical_block_states.nbt" "$RUNNER_TEMP/bds/upgrade/$BUILD/block-upgrade-schema.json"; do
+            test -s "$f" || exit 2
+            echo "RIFTAL_FILE_BEGIN $(basename "$f") sha256 $(sha256sum < "$f" | cut -d' ' -f1)"
+            gzip -9n < "$f" | base64 -w 76
+            echo "RIFTAL_FILE_END $(basename "$f")"
+          done
+
+      - name: Remove BDS and its output
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/bds"

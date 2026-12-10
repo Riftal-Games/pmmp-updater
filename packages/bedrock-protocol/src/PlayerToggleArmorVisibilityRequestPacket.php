@@ -16,39 +16,36 @@ namespace pocketmine\network\mcpe\protocol;
 
 use pmmp\encoding\ByteBufferReader;
 use pmmp\encoding\ByteBufferWriter;
-use pmmp\encoding\VarInt;
+use pocketmine\network\mcpe\protocol\serializer\CommonTypes;
 
-class RemoveVolumeEntityPacket extends DataPacket implements ClientboundPacket{
-	public const NETWORK_ID = ProtocolInfo::REMOVE_VOLUME_ENTITY_PACKET;
+final class PlayerToggleArmorVisibilityRequestPacket extends DataPacket implements ServerboundPacket{
 
-	private int $entityNetId;
-	private int $dimension;
+	public const NETWORK_ID = ProtocolInfo::PLAYER_TOGGLE_ARMOR_VISIBILITY_REQUEST_PACKET;
+
+	private bool $hideArmor;
 
 	/**
 	 * @generate-create-func
 	 */
-	public static function create(int $entityNetId, int $dimension) : self{
+	public static function create(bool $hideArmor) : self{
 		$result = new self;
-		$result->entityNetId = $entityNetId;
-		$result->dimension = $dimension;
+		$result->hideArmor = $hideArmor;
 		return $result;
 	}
 
-	public function getEntityNetId() : int{ return $this->entityNetId; }
-
-	public function getDimension() : int{ return $this->dimension; }
+	public function getHideArmor() : bool{
+		return $this->hideArmor;
+	}
 
 	protected function decodePayload(ByteBufferReader $in) : void{
-		$this->entityNetId = VarInt::readUnsignedInt($in);
-		$this->dimension = VarInt::readSignedInt($in);
+		$this->hideArmor = CommonTypes::getBool($in);
 	}
 
 	protected function encodePayload(ByteBufferWriter $out) : void{
-		VarInt::writeUnsignedInt($out, $this->entityNetId);
-		VarInt::writeSignedInt($out, $this->dimension);
+		CommonTypes::putBool($out, $this->hideArmor);
 	}
 
 	public function handle(PacketHandlerInterface $handler) : bool{
-		return $handler->handleRemoveVolumeEntity($this);
+		return $handler->handlePlayerToggleArmorVisibilityRequest($this);
 	}
 }

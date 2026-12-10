@@ -41,6 +41,24 @@ jobs:
           RIFTAL_LIVE: "1"
         run: node --test --test-name-pattern=live "tools/**/*.test.js"
 
+  # Every data file in packages/bedrock-data is regenerated each version, or the version's
+  # record shows it unchanged (#111). The tool takes its mode from the event: it fails the
+  # release pull request from bedrock-<version> into main, only reports on a unit pull
+  # request into bedrock-<version>, and skips every other run. The full history holds
+  # origin/main, the previous version it compares with.
+  data-coverage:
+    name: bedrock-data coverage
+    runs-on: [self-hosted, linux, riftal]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Every data file regenerated or recorded unchanged
+        run: node tools/data-coverage/coverage.js --ci --base origin/main --head HEAD
+
   # The package's own checks, as its upstream CI ran them. bedrock-protocol is the only
   # package with PHP checks of its own; the other three ship data, and only the two
   # upgrade schema packages, below, carry a check upstream.

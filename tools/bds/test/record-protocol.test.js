@@ -38,7 +38,9 @@ test('the session mounts the chosen file at the path tracer.js reads', () => {
 	assert.equal(mount(record.dockerArgs({ file: 'b.zip' }, '/c', '/o', '1:1', 'nethernet', true, '/c/proto/9/protocol_info.json')), '/c/proto/9/protocol_info.json:/proto/protocol_info.json:ro');
 });
 
-test('on this branch, 1.26.60.6 and 1.26.63.1 trace with protocol_info.json, and 1.26.70.<n> with ProtocolInfo.php', async () => {
+// BDS 1.26.60.6 and 1.26.63.1 refuse a client of 1.26.70's protocol with PlayStatus 1, so
+// on this branch their sessions cannot trace (docs/versions/1.26.70.md).
+test('on this branch, every Stage 3 build traces with protocol_info.json as it is, which names ProtocolInfo.php\'s protocol and version', async () => {
 	const dir = fx.tempDir('bds-record-protocol');
 	const data = JSON.parse(fs.readFileSync(record.PROTOCOL_INFO, 'utf8'));
 	const constants = pkg.readProtocolInfo();
@@ -48,20 +50,22 @@ test('on this branch, 1.26.60.6 and 1.26.63.1 trace with protocol_info.json, and
 		return lines;
 	};
 	const v = data.version;
-	for (const b of ['1.26.60.6', '1.26.63.1']) {
-		const lines = await said(['--build', b, '--blocks']);
-		assert.equal(lines.at(-1), `tracer announces protocol ${v.protocol_version}, version ${v.major}.${v.minor}.${v.patch}, from packages/bedrock-data/protocol_info.json`, b);
+	assert.equal(constants.version, '1.26.70', 'ProtocolInfo.php names the Stage 3 target');
+	assert.equal(`${v.major}.${v.minor}.${v.patch}`, constants.version, 'protocol_info.json names it too');
+	assert.equal(v.protocol_version, constants.protocol);
+	for (const [b, channel] of [['1.26.60.6', 'release'], ['1.26.63.1', 'release'], ['1.26.70.3', 'release'], ['1.26.70.26', 'preview']]) {
+		const lines = await said(['--build', b, '--channel', channel, '--blocks']);
+		assert.equal(lines.at(-1), `tracer announces protocol ${constants.protocol}, version ${constants.version}, from packages/bedrock-data/protocol_info.json`, b);
 		assert.ok(lines.at(-2).includes(` -v ${record.PROTOCOL_INFO}:/proto/protocol_info.json:ro `), b);
 	}
-	const file = path.join(dir, 'c', 'proto', '1.26.70.26', 'protocol_info.json');
-	const preview = await said(['--build', '1.26.70.26', '--channel', 'preview', '--blocks']);
-	assert.equal(constants.version, '1.26.70', 'ProtocolInfo.php names the Stage 3 target');
-	assert.equal(preview.at(-1), `tracer announces protocol ${constants.protocol}, version ${constants.version}, from packages/bedrock-protocol's ProtocolInfo.php, written to ${file}`);
-	assert.ok(preview.at(-2).includes(` -v ${file}:/proto/protocol_info.json:ro `));
-	assert.ok(!fs.existsSync(file), 'a dry run writes nothing');
 });
 
-test('the announced file is written to the cache once the inputs are fetched, before any docker call', async () => {
+test('the announced file is written to the cache once the inputs are fetched, before any docker call', async (t) => {
+	// protocol_info.json as it stood before Stage 3 landed, the one state in which a build of
+	// the version ProtocolInfo.php names gets an announced file.
+	const real = fs.readFileSync;
+	const before = JSON.stringify({ ...JSON.parse(real(record.PROTOCOL_INFO, 'utf8')), version: DATA.version }, null, 4);
+	t.mock.method(fs, 'readFileSync', (f, ...rest) => (f === record.PROTOCOL_INFO ? before : real(f, ...rest)));
 	const dir = fx.tempDir('bds-record-protocol');
 	const constants = pkg.readProtocolInfo();
 	const file = path.join(dir, 'c', 'proto', '1.26.70.26', 'protocol_info.json');

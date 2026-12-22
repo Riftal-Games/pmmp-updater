@@ -1,60 +1,62 @@
 # pmmp-updater
 
-This repository owns the Minecraft Bedrock protocol for the RiftalGames server: the protocol and data libraries pmmp-core runs on, the tools that produce each new version of them, and the skills that drive those tools. It exists so that a Bedrock release never waits on a maintainer outside RiftalGames. Nasir decided this on 2026-11-01.
+Tools that show what a new Minecraft Bedrock version changes, our own copies of the four Bedrock protocol and data packages, and the skills that produce a new version of them from Mojang's documents. Nasir started it on 2026-11-01 so that a Bedrock release need not wait for a maintainer outside RiftalGames.
 
-The design source of truth is `../docs/design-plan.md`. Hard rules 2 and 3 apply here most directly: one supported protocol version at a time, and protocol updates are priority one.
+The parent workspace's [CLAUDE.md](../CLAUDE.md) holds what every repository shares: the hard rules, who decides, git, comments, this PC, how to talk to Nasir. This file adds what is specific here.
 
-## Owns and never touches
+**This repository is public.** No addresses, local paths, account names, player details or secrets in any file, commit or pull request. CI runs on our own machine, so never approve a workflow run for an outsider's pull request.
 
-| Owns | Never touches |
+## What it is for now
+
+**The server does not run these packages.** Since 2026-12-11 `pmmp-core` takes its Bedrock libraries from Packagist, as upstream `axolotl-pm` resolves them (Nasir's decision, for 1.26.70). Whether later versions come from upstream or from here is open. Do not decide it in passing, and do not write as if it were decided.
+
+| Part | State |
 |---|---|
-| `packages/`: our forks of BedrockProtocol, BedrockData, BedrockBlockUpgradeSchema, BedrockItemUpgradeSchema | Game logic of any kind. That lives in `riftal-game`. |
-| `tools/`: client scan, Mojang docs diff, codegen, BDS extraction, watch, reverse engineering, verify | `pmmp-core/src/`. Core changes a protocol update needs are made there, through the steward. |
-| `.claude/skills/`: the protocol update pipeline and its self-improvement loop | Deployment and rollout. That is `riftal-infra`. |
-| `docs/`: lessons, incidents, one runbook per Bedrock version | |
+| `tools/watch`, `tools/docs-diff`, `tools/client-scan` | In use. They say when a version is coming, what it changes, and what the client on this PC speaks |
+| `packages/` on `main` | Bedrock 1.26.60, protocol 2225, behind the server's 2259 |
+| `bedrock-1.26.70` | Our own 1.26.70 build, protocol 2259. Never shipped. The client check that seemed to fail it ran an old image, so it is neither proven nor disproven (#10, #110, #115) |
+| `bedrock-1.27.0` | Preview work for the next version (#80) |
+| `/protocol-update`, `/verify` | Written for a core that builds from these packages. Today's core does not, and `/verify` refuses it |
+
+So "BEHIND" from a tool here means behind **these packages**. For what the server speaks, read `pmmp-core`.
 
 ## Rules
 
-1. **Mojang's protocol docs are read, never committed.** `Mojang/bedrock-protocol-docs` is "all rights reserved, subject to the Minecraft EULA". Tools fetch it into a cache outside the repository. We commit our own code and short derived summaries, never their JSON.
-2. **BDS is never committed or redistributed.** Downloading it accepts Mojang's EULA, which is Nasir's act. Tools download it into a cache or a container layer.
-3. **Packages keep their upstream names** (`axolotl-pm/*`) until a steward-approved rename, because pmmp-core `src/CoreConstants.php` hardcodes the vendor paths. Licences stay with each package: BedrockProtocol is LGPL-3.0, the other three are CC0.
-4. **Unreleased versions stay off `main`.** Preview work lives on `bedrock-<version>` branches until Mojang releases that version.
-5. **Bytes are exact.** A Windows clone must run `git config core.autocrlf false` and `git config core.eol lf`, because the packages carry their own `* text=auto` attributes. Without it, the vendor tree pmmp-core builds stops matching the commit it claims.
-6. **Every tool has a test** under its own `test/` that runs against fixtures, and CI runs it. A tool change without a test that would have caught the problem it fixes is not done.
+1. **Mojang's protocol documents are read, never committed.** They are all rights reserved. Tools fetch them into a cache outside the repository. We commit our own code and short summaries, never their JSON.
+2. **Mojang's server (BDS) is never committed or passed on.** Nasir accepted the Minecraft EULA for this pipeline on 2026-11-02, so tools may download it into a cache or a container layer, for protocol work only.
+3. **Packages keep their upstream names** (`axolotl-pm/*`), because the core's `src/CoreConstants.php` holds their paths. Each keeps its licence: BedrockProtocol is LGPL-3.0, the other three are CC0.
+4. **Unreleased versions stay off `main`**, on `bedrock-<version>`, until Mojang releases them.
+5. **Bytes are exact.** In a Windows clone run `git config core.autocrlf false` and `git config core.eol lf` first. The packages set `text=auto` themselves, and without this their files change on checkout.
+6. **Every tool has tests** in its own `test/`, on fixtures. A fix comes with the test that would have caught the problem.
+7. **Never regenerate only some of the data.** A new version regenerates every file in `packages/bedrock-data`, or records proof that it did not change. Data left at the old version loads without an error and draws the wrong blocks.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `packages/<name>/` | A fork, imported with `git subtree --squash`. The import commit names the upstream commit. |
-| `tools/<tool>/` | Node 22 or later, no dependencies unless stated. `node --test "tools/**/*.test.js"` runs every test; `RIFTAL_LIVE=1` adds the checks against Mojang's published docs. |
-| `.claude/skills/<skill>/SKILL.md` | Procedures. Each ends with the shared failure block. |
-| `docs/lessons.md` | One line per lesson. Every skill reads it before doing anything. |
-| `docs/incidents/` | One file per failure, `YYYY-MM-DD-<slug>.md`, from `skill-incident`. |
-| `docs/versions/` | One runbook per Bedrock version: what was done, how long each stage took, downtime. |
+| `packages/<name>/` | Our copy, imported with `git subtree --squash`. The import commit names the upstream commit |
+| `tools/<tool>/` | Node 22 or later, no dependencies unless the tool says so |
+| `.claude/skills/<skill>/SKILL.md` | Procedures. Each ends with the block in `FAILURE-BLOCK.md`, word for word |
+| `docs/lessons.md` | One line per lesson. Every skill reads it first |
+| `docs/incidents/` | One file per failure, `YYYY-MM-DD-<slug>.md` |
+| `docs/versions/` | One runbook per Bedrock version |
+| `docs/decisions/` | Structural decisions, such as where each data file comes from |
 
-## How pmmp-core consumes it
+## Check
 
-Since Riftal-Games/PocketMine-MP#281, pmmp-core builds against this repository at the commit its submodule records, not against Packagist.
+```bash
+node tools/skills-lint/lint.js
+node --test "tools/**/*.test.js"
+```
 
-- **Submodule.** `deps/pmmp-updater`, marked `update = none` in `.gitmodules`, so `submodules: true` checkouts and `git submodule update --init` skip it. A change here reaches pmmp-core only when pmmp-core moves the submodule.
-- **CI.** The composite action `.github/actions/pmmp-updater` checks out the recorded commit with the `PMMP_UPDATER_READ_TOKEN` secret, before every `composer install` and image build.
-- **Composer.** Four `path` repositories under `deps/pmmp-updater/packages/`, with `options.symlink: false` and `options.versions` giving each package its version. `docker/Dockerfile` copies `deps/pmmp-updater/packages` in before `composer install`.
+`RIFTAL_LIVE=1` adds the checks against Mojang's published documents. PHP checks of the packages run in CI, or in a container with the core's PHP, never on Windows.
 
-## Self-improvement
+## When a skill or tool fails
 
-When a skill or tool fails, the run stops and follows `skill-incident`. The incident is recorded, the run is fixed, and a separate `lesson` PR updates the skill or script, adds a line to `docs/lessons.md` and adds a regression test. A fresh reviewer approves it; the author never does. No lesson PR may touch `CLAUDE.md`, `.claude/settings.json`, hooks or agent files, widen anyone's permissions, or delete a test. The same incident twice goes to the steward instead of a second patch.
+Stop and follow `/skill-incident`. The incident is recorded, the run is fixed, and a separate `lesson` pull request changes the skill or script, adds a line to `docs/lessons.md` and adds a regression test. A fresh reviewer approves it, never the author.
 
-## Branches and conventions
+No lesson may touch `CLAUDE.md`, `.claude/settings.json`, hooks or agent files, widen anyone's permissions, or delete a test. CI's `lesson bounds` check enforces it. The same incident twice goes to `steward` instead of a second patch.
 
-- `main` is the mainline. Never push to it, never force-push, never rebase published history.
-- Working branches: `updater/<issue>-<slug>`. Lesson PRs: `updater/<issue>-lesson-<slug>`. Preview work: `bedrock-<version>`.
-- Commits `<type>: <summary>` with `Refs #<issue>`. The PR description must contain `Closes #<issue>`. Squash merge.
-- The comment rules in the root `CLAUDE.md` apply to every file here.
+## Branches
 
-## Communication style
-
-Direct and concise. Short points, minimal words.
-Never use em dashes.
-Answer what was asked. No unrequested analysis.
-When you need a decision, ask one clear question with options.
+Work on `updater/<issue>-<slug>`, lessons on `updater/<issue>-lesson-<slug>`, a version on `bedrock-<version>`. CI treats any branch with `-lesson-` in its name as a lesson, so keep that word out of other names.

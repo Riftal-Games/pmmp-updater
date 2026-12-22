@@ -166,6 +166,17 @@ test('a checkout that completes is renamed into place with its marker', (t) => {
 	assert.equal(docs.checkout('v1.26.60', () => assert.fail('a complete checkout is not cloned again')), dir);
 });
 
+test('a leftover copy without its marker is passed over for a complete one', (t) => {
+	const root = withCache(t);
+	fx.writeTree(root, { 'v1.26.60/json/Leftover.json': '{}' });
+	const dir = docs.checkout('v1.26.60', fakeGit(null));
+	assert.deepEqual(fs.readdirSync(path.join(dir, 'json')), ['AlphaPacket.json']);
+	assert.ok(fs.existsSync(path.join(dir, '.checkout-complete')));
+	assert.equal(docs.checkout('v1.26.60', () => assert.fail('a complete checkout is not cloned again')), dir);
+	assert.throws(() => docs.checkout('v1.26.70', fakeGit('clone')), /git clone failed/);
+	assert.deepEqual(fs.readdirSync(root).sort(), ['v1.26.60', path.basename(dir)].sort());
+});
+
 test('every packet class in our packages maps to a ProtocolInfo constant', () => {
 	const info = pkg.readProtocolInfo();
 	const unmapped = pkg.packetClasses().filter((c) => !info.ids.has(pkg.constantStem(c)));

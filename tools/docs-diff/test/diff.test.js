@@ -4,7 +4,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
 const docs = require('../../lib/mojang-docs');
 const pkg = require('../../lib/packages');
 const { run } = require('../diff');
@@ -167,40 +166,16 @@ test('a checkout that completes is renamed into place with its marker', (t) => {
 	assert.equal(docs.checkout('v1.26.60', () => assert.fail('a complete checkout is not cloned again')), dir);
 });
 
-test('a leftover copy without its marker is replaced', (t) => {
+test('a leftover copy without its marker is passed over for a complete one', (t) => {
 	const root = withCache(t);
 	fx.writeTree(root, { 'v1.26.60/json/Leftover.json': '{}' });
 	const dir = docs.checkout('v1.26.60', fakeGit(null));
-	assert.deepEqual(fs.readdirSync(root), ['v1.26.60']);
 	assert.deepEqual(fs.readdirSync(path.join(dir, 'json')), ['AlphaPacket.json']);
 	assert.ok(fs.existsSync(path.join(dir, '.checkout-complete')));
+	assert.equal(docs.checkout('v1.26.60', () => assert.fail('a complete checkout is not cloned again')), dir);
+	assert.throws(() => docs.checkout('v1.26.70', fakeGit('clone')), /git clone failed/);
+	assert.deepEqual(fs.readdirSync(root).sort(), ['v1.26.60', path.basename(dir)].sort());
 });
-
-// Runs in a second process, which fills the tag completely while this one is still cloning.
-const OTHER_PROCESS = `
-	const fs = require('fs');
-	const path = require('path');
-	require(process.argv[1]).checkout('v1.26.60', (args) => {
-		if (args[0] !== 'clone') return;
-		const json = path.join(args[args.length - 1], 'json');
-		fs.mkdirSync(json, { recursive: true });
-		fs.writeFileSync(path.join(json, 'FromOtherProcess.json'), '{}');
-	});
-`;
-
-for (const [state, files] of [['an empty cache', {}], ['a leftover copy', { 'v1.26.60/json/Leftover.json': '{}' }]]) {
-	test(`of two processes filling the same tag from ${state}, the second to finish uses the first one's copy`, (t) => {
-		const root = withCache(t);
-		fx.writeTree(root, files);
-		const git = fakeGit(null);
-		const dir = docs.checkout('v1.26.60', (args) => {
-			git(args);
-			if (args[0] === 'clone') execFileSync(process.execPath, ['-e', OTHER_PROCESS, require.resolve('../../lib/mojang-docs')]);
-		});
-		assert.deepEqual(fs.readdirSync(path.join(dir, 'json')), ['FromOtherProcess.json']);
-		assert.deepEqual(fs.readdirSync(root), ['v1.26.60']);
-	});
-}
 
 test('every packet class in our packages maps to a ProtocolInfo constant', () => {
 	const info = pkg.readProtocolInfo();

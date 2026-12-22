@@ -62,23 +62,33 @@ function tagForVersion(tags, version) {
 // A tag is cloned into a temporary folder and renamed into place only once complete, so
 // an interrupted clone never leaves a partial tree that later runs would trust. A failed
 // clone removes its temporary folder before the error propagates, so failures do not pile
-// up in the cache. `run` stands in for git in tests.
+// up in the cache. Processes fill the cache side by side, so a finished copy is never
+// removed: another process may be reading it. `run` stands in for git in tests.
 function checkout(tag, run = git) {
 	if (!parseTag(tag)) throw new Error(`not a Mojang docs version tag: ${tag}`);
 	const dir = path.join(cacheRoot(), 'mojang-docs', tag);
-	if (fs.existsSync(path.join(dir, COMPLETE_MARKER))) return dir;
+	const complete = () => fs.existsSync(path.join(dir, COMPLETE_MARKER));
+	if (complete()) return dir;
 	fs.mkdirSync(path.dirname(dir), { recursive: true });
 	const partial = `${dir}.partial-${process.pid}`;
+	fs.rmSync(partial, { recursive: true, force: true });
+	// A leftover copy without its marker is moved away in one step before the clone, so its
+	// slow removal cannot reach files another process has since put in its place.
+	try {
+		fs.renameSync(dir, partial);
+	} catch (e) {
+		if (e.code !== 'ENOENT') throw e;
+	}
 	fs.rmSync(partial, { recursive: true, force: true });
 	try {
 		run(['clone', '-q', '--depth', '1', '--branch', tag, '--filter=blob:none', '--sparse', DOCS_URL, partial]);
 		run(['-C', partial, 'sparse-checkout', 'set', 'json', 'developer_notes']);
 		fs.writeFileSync(path.join(partial, COMPLETE_MARKER), `${tag}\n`);
-		fs.rmSync(dir, { recursive: true, force: true });
+		// Fails when another process has put its copy there first.
 		fs.renameSync(partial, dir);
 	} catch (e) {
 		fs.rmSync(partial, { recursive: true, force: true, maxRetries: 5 });
-		throw e;
+		if (!complete()) throw e;
 	}
 	return dir;
 }

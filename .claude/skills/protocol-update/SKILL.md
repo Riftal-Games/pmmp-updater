@@ -7,9 +7,11 @@ argument-hint: <bedrock version, for example 1.26.70>
 
 # Protocol update
 
+**Check the route first.** The server took 1.26.70 by merging upstream, and today's core reads its Bedrock libraries from Packagist, not from here. Nasir has not settled where later versions come from. Stages 1 to 3 work as written and change only this repository. Stage 4 onward needs a core that builds from these packages, so start it only when the parent workspace's `/bedrock-update` has chosen this route for the version, with a `steward` ruling on how the core gets them.
+
 We support one protocol version at a time. When Mojang releases a version, every player who updates is locked out until the server speaks it. The budget is 1 day from Mojang's release to a merged, verified image. That only holds if the work starts at the first preview, so this skill runs twice per version: once during previews, once on release day.
 
-Upstream is a signal, never a source. No upstream code or data decides what we write at any stage. If you find yourself reading axolotl-pm or pmmp code to decide what to write, use Mojang's docs and BDS instead, and record why in the runbook. Two reads of upstream are allowed, both checks on output we already made and never inputs to it: the names of the data files an independent project's update touched (Stage 7), and the state count of an independently published palette (Stage 3, step 7). Nothing is copied from either.
+On this route upstream is a signal, never a source. No upstream code or data decides what we write at any stage. If you find yourself reading axolotl-pm or pmmp code to decide what to write, use Mojang's docs and BDS instead, and record why in the runbook. Two reads of upstream are allowed, both checks on output we already made and never inputs to it: the names of the data files an independent project's update touched (Stage 7), and the state count of an independently published palette (Stage 3, step 7). Nothing is copied from either.
 
 Protocol updates are priority one (hard rule 3). Nothing in this procedure is a reason to add game logic, in this repository or in pmmp-core.
 
@@ -53,7 +55,7 @@ On release day, rerun Stage 1's docs-diff from the last preview tag to the relea
 
 ## Stage 3: Data (release day, needs BDS)
 
-BDS supplies what the schemas cannot: block states, item tables, recipes, creative inventory. `tools/bds` (#3) runs it in a container. Downloading BDS accepts Mojang's EULA. That is Nasir's act and a hard stop: no agent downloads BDS until `../docs/decision-log.md` records his acceptance. Until #3 lands, follow its issue for the manual steps.
+BDS supplies what the schemas cannot: block states, item tables, recipes, creative inventory. `tools/bds` (#3) runs it in a container. Downloading BDS accepts Mojang's EULA. Nasir accepted it for this pipeline on 2026-11-02 (the parent's `docs/decision-log.md`), for protocol work only.
 
 Each data file's source is its row in the Decision table of `docs/decisions/002-bedrock-data-sources.md`, which has a row for every file in the package. `packages/bedrock-data/README.md` is not a source list: it is upstream's table, its "BDS mod" hooks BDS functions by names the Linux binary does not carry (ADR 001), and it has no row for `voxel_shapes.json`, `data_driven_blocks.nbt` or `jigsaw_structures_data.nbt`. Every file whose row names a source is produced again from that source every version, whether or not a diff flagged it; `canonical_block_states.nbt`'s row names #10's delta route. A row that says `neither` with `#5` names no source a run can produce the file from, and a row that says the runbook carries or keeps the file (`#10`) names none either. Such a file is not regenerated: the run carries it and records that it did (step 6). 1.26.70 first changed 7 of the package's 33 data files and left `data_driven_blocks.nbt` and `voxel_shapes.json` at 1.26.60, though ADR 002 gives BDS packets as the source of both, and a 1.26.70 client on the core built on that data drew every block with one dark texture (#110); #112 regenerated both files from BDS 1.26.70.3.
 
@@ -73,11 +75,11 @@ Each data file's source is its row in the Decision table of `docs/decisions/002-
    3. The palette snapshot: the runbook records `canonical_block_states.nbt`'s state count and sha256, and both results above.
    4. An independently published palette for the same version may be compared, read-only, by state count. No tool here hashes a sorted state list, and step 1's comparison in both directions is the stronger check. It is never a source: a difference is settled with BDS, never by copying.
 
-## Stage 4: Core (pmmp-core, through the steward)
+## Stage 4: Core (pmmp-core)
 
-Core changes go in pmmp-core on `bedrock-<version>`. `src/` changes are gated to the steward.
+Core changes go in pmmp-core on `bedrock-<version>`. The parent workspace blocks hand edits to its `src/`, `generated/` and `resources/`, so agree with `steward` first how they are made.
 
-1. Point pmmp-core at this branch's packages. Once PocketMine-MP#281 has merged, pmmp-core resolves the four packages from its `deps/pmmp-updater` submodule through composer `path` repositories; before that, pmmp-core resolves them from Packagist, and a version run points it at this checkout with composer `path` repositories in a PHP container, never on the host. With PocketMine-MP#281 merged, push `bedrock-<version>` here, then in pmmp-core move the submodule to that branch's head with `git -C deps/pmmp-updater fetch origin bedrock-<version>` and `git -C deps/pmmp-updater checkout FETCH_HEAD`, update the four `options.versions` entries and the `require` constraints in `composer.json`, and run the `composer update` of the four `axolotl-pm/*` packages in a PHP container, never on the host. pmmp-core's `/protocol-update`, step 2, has the exact commands.
+1. Point pmmp-core at this branch's packages. It resolves the four `axolotl-pm/*` packages from Packagist, and nothing reads its `deps/pmmp-updater` submodule. Until Riftal-Games/PocketMine-MP#301 it built from that submodule: four composer `path` repositories under `deps/pmmp-updater/packages/`, with `options.symlink: false` and a version for each in `options.versions`; a `COPY` of that folder in `docker/Dockerfile` before `composer install`; and a checkout of the submodule in CI. Taking this route again means restoring those on `bedrock-<version>` as Riftal-Games/PocketMine-MP#281 had them, moving the submodule to this branch's head, and running `composer update` for the four packages in a PHP container, never on the host.
 2. Block mappings, a step of their own:
    1. `composer update-codegen` regenerates the block, state and item name constants from the new `canonical_block_states.nbt` and `required_item_list.json`.
    2. Map every new block, and every new state of an existing block, in `src/data/bedrock/block`: its serializer, its deserializer and the block's own properties. A new state on an old block is the easy one to miss; 1.26.70's is the repeater's `locked`. New or changed items go in `src/data/bedrock/item`.
@@ -88,7 +90,7 @@ Core changes go in pmmp-core on `bedrock-<version>`. `src/` changes are gated to
 
 ## Stage 5: Verify
 
-Run `/verify` (`node tools/verify/verify.js --core <pmmp-core dir>`) for items 1 and 3, and for LOADS with no plugins; item 2, LOADS with every riftal-game plugin, is still a separate check. Each verdict is reported separately on the PR, never in chat:
+Run `/verify` (`node tools/verify/verify.js --core <pmmp-core dir>`), on the core branch from Stage 4, for items 1 and 3, and for LOADS with no plugins; item 2, LOADS with every riftal-game plugin, is still a separate check. Each verdict is reported separately on the PR, never in chat:
 
 1. BUILDS: the image builds from the working branches.
 2. LOADS: Done with every riftal-game plugin, no exception in the log.
@@ -102,8 +104,8 @@ PLAYABLE is never claimed. That is Nasir on a device.
 
 ## Stage 6: Release
 
-1. Open a PR from `bedrock-<version>` to `main` here with `Closes #<issue>`. CI enforces the coverage gate on it. The approver or the steward merges it; you never merge it yourself. Tag `v<version>` on the merge commit after it lands, never `bedrock-<version>`, which would share its name with the branch. Never rebase.
-2. In pmmp-core: bump the submodule to that tag, bump `BASE_VERSION` in `src/VersionInfo.php` by a **minor** step, and merge through the steward. Record the image tag.
+1. Open a PR from `bedrock-<version>` to `main` here with `Closes #<issue>`. CI enforces the coverage gate on it. You never merge it yourself. Tag `v<version>` on the merge commit after it lands, never `bedrock-<version>`, which would share its name with the branch. Never rebase.
+2. In pmmp-core: bump the submodule to that tag, bump `BASE_VERSION` in `src/VersionInfo.php` by a **minor** step, and open its pull request. Record the image tag.
 3. If block or item data changed, tell `riftal-game` which, for `/test-server` before rollout.
 
 ## Stage 7: Record and improve
@@ -112,7 +114,7 @@ PLAYABLE is never claimed. That is Nasir on a device.
 2. Any stage over its budget in `/skill-incident` is an incident, even though it passed.
 3. Update `tools/client-scan` snapshots and commit them.
 4. Upstream as a signal: once Mojang has tagged the release, note in the runbook whether independent projects have shipped it and which data files their update touched, read from the names of the changed files only. A file they touched that we recorded unchanged has its evidence checked again. A data file they have and our package lacks is a gap, raised through `/skill-incident`.
-5. Report to the root session: version, protocol, image tag, downtime, incidents.
+5. Report to the session that gave you the work: version, protocol, image tag, downtime, incidents.
 
 <!-- failure-block:start -->
 ## When this fails

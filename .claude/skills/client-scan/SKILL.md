@@ -36,8 +36,8 @@ It writes `tools/client-scan/snapshots/<game version>-<package version>.json`. C
 
 - **CURRENT**: our packages speak the client's protocol and version.
 - **CURRENT PROTOCOL**: same protocol number, different version. The boot test decides, because block and item data can differ under one protocol number.
-- **CORE BEHIND**: our packages serve the client, but the pmmp-core checkout pins an older version. Players get what pmmp-core builds, so the update is not done until pmmp-core consumes these packages.
-- **BEHIND**: the client speaks a newer protocol than our packages. Run `/protocol-update`.
+- **CORE BEHIND**: our packages serve the client, but the pmmp-core checkout pins an older version. Players get what pmmp-core builds, so they cannot join until it speaks the client's version.
+- **BEHIND**: the client speaks a newer protocol than our packages. That alone does not mean players are locked out: the core takes its libraries from Packagist and can be ahead of these packages. Compare the client's protocol with the scan's `Core checkout pins` line and pmmp-core's `EXPECTED_PROTOCOL`. When the core is behind too, the parent workspace's `/bedrock-update` decides what happens next, not the `/protocol-update` the scan names.
 - **CLIENT OLDER**: the client is older than our packages. Update the client, not the server.
 - **UNKNOWN PROTOCOL**: Mojang's tag for the client's version names no protocol number. Read that tag's release notes.
 - **UNKNOWN**: the client's version could not be read.

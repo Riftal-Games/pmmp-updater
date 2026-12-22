@@ -11,6 +11,8 @@ A package change is only proven once pmmp-core builds with it, boots with it and
 
 Its LOADS boots with no plugins and is reported as `LOADS (no plugins)`. It is not the LOADS a protocol update owes, Done with every riftal-game plugin enabled, which stays a separate check.
 
+**It cannot check today's core.** Since 2026-12-11 pmmp-core resolves its Bedrock libraries from Packagist, and this skill refuses a commit that does not take them from `deps/pmmp-updater/packages/`. It works on a core commit or branch that does. Say so in the report instead of working around the refusal.
+
 Read `docs/lessons.md` first.
 
 ## Run
@@ -22,12 +24,12 @@ node tools/verify/verify.js --core <pmmp-core dir>
 | Option | Default | Means |
 |---|---|---|
 | `--core` | required | A pmmp-core checkout. Its HEAD commit is built; uncommitted changes there are not. Its `build/php` submodule must be initialised. |
-| `--engine` | `docker` | `docker` is the Docker inside the `Ubuntu-26.04` distro, reached from Windows with `wsl ... --exec docker`, or plain `docker` on Linux. Use it. `wslc` is unverified, see below. |
+| `--engine` | `docker` | Plain `docker` on Linux. Use it there. On Windows the tool looks for Docker in a WSL distro that no longer exists, so `docker` fails there. `wslc` is unverified, see below. |
 | `--tag` | `local-pocketmine-mp:verify-<core short sha>` | The image tag. The bare `local-pocketmine-mp` and `:latest` are refused, because other runs share them. |
 
 **wslc is unverified.** No live run has used `--engine wslc`; only a fake engine has. wslc wedged the whole container service on 2026-09-27 pulling an image it did not have, so `--engine wslc` first runs `wslc images --digests` and refuses to build unless every image the commit's `docker/Dockerfile` names (each `FROM`, `--from` and syntax frontend that is not one of its own stages) is listed, a digest-pinned one under that digest. Every wslc call has a timeout. wslc builds and runs LOADS but cannot run REACHABLE.
 
-The commit must resolve the four packages by composer `path` from `deps/pmmp-updater/packages/`, which pmmp-core does from Riftal-Games/PocketMine-MP#281. An older commit fails BUILDS with that reason before anything is built.
+The commit must resolve the four packages by composer `path` from `deps/pmmp-updater/packages/`, which pmmp-core did from Riftal-Games/PocketMine-MP#281 until Riftal-Games/PocketMine-MP#301. Any other commit fails BUILDS before anything is built, with a message that it predates the switch-over, also when it is newer.
 
 ## What it does
 

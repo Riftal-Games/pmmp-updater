@@ -77,7 +77,7 @@ Each data file's source is its row in the Decision table of `docs/decisions/002-
 
 ## Stage 4: Core (pmmp-core)
 
-Core changes go in pmmp-core on `bedrock-<version>`. The parent workspace blocks hand edits to its `src/`, `generated/` and `resources/`, so agree with `steward` first how they are made.
+Core changes go in pmmp-core on `bedrock-<version>`. Its `src/`, `generated/` and `resources/` are not edited by hand without a ruling, so agree with `steward` first how the changes are made. In a session opened in the parent workspace, deny rules on the Edit tool in its `.claude/settings.json` refuse such an edit. Nothing refuses it in a session opened elsewhere.
 
 1. Point pmmp-core at this branch's packages. It resolves the four `axolotl-pm/*` packages from Packagist, and nothing reads its `deps/pmmp-updater` submodule. Until Riftal-Games/PocketMine-MP#301 it built from that submodule: four composer `path` repositories under `deps/pmmp-updater/packages/`, with `options.symlink: false` and a version for each in `options.versions`; a `COPY` of that folder in `docker/Dockerfile` before `composer install`; and a checkout of the submodule in CI. Taking this route again means restoring those on `bedrock-<version>` as Riftal-Games/PocketMine-MP#281 had them, moving the submodule to this branch's head, and running `composer update` for the four packages in a PHP container, never on the host.
 2. Block mappings, a step of their own:

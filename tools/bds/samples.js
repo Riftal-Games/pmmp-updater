@@ -36,26 +36,13 @@ function parseArgs(argv) {
 	return a;
 }
 
-// Cloned under a temporary name and renamed only once complete, so an interrupted clone
-// never leaves a tree later runs would trust. `run` stands in for git in tests.
+// `run` stands in for git in tests.
 function checkout(tag, run = (args) => execFileSync('git', args, { stdio: ['ignore', 'pipe', 'pipe'] })) {
 	if (!TAG.test(tag)) throw new Error(`not a bedrock-samples release or preview tag: ${tag}`);
-	const dir = path.join(docs.cacheRoot(), 'bedrock-samples', tag);
-	if (fs.existsSync(path.join(dir, '.checkout-complete'))) return dir;
-	fs.mkdirSync(path.dirname(dir), { recursive: true });
-	const partial = `${dir}.partial-${process.pid}`;
-	fs.rmSync(partial, { recursive: true, force: true });
-	try {
-		run(['clone', '-q', '--depth', '1', '--branch', tag, '--filter=blob:none', '--sparse', SAMPLES_URL, partial]);
-		run(['-C', partial, 'sparse-checkout', 'set', MODULES]);
-		fs.writeFileSync(path.join(partial, '.checkout-complete'), `${tag}\n`);
-		fs.rmSync(dir, { recursive: true, force: true });
-		fs.renameSync(partial, dir);
-	} catch (e) {
-		fs.rmSync(partial, { recursive: true, force: true, maxRetries: 5 });
-		throw e;
-	}
-	return dir;
+	return docs.cachedClone(path.join(docs.cacheRoot(), 'bedrock-samples', tag), (dir) => {
+		run(['clone', '-q', '--depth', '1', '--branch', tag, '--filter=blob:none', '--sparse', SAMPLES_URL, dir]);
+		run(['-C', dir, 'sparse-checkout', 'set', MODULES]);
+	});
 }
 
 // Network NBT, as canonical_block_states.nbt is written: varint lengths and zigzag
